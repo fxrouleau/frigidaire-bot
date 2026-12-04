@@ -267,8 +267,8 @@ function errorText(error: unknown): string {
  *
  * The repost is faithful or doesn't happen: attachments are downloaded and re-uploaded (all of them,
  * within the size cap), a reply gets a `-# ↪ replying to …` context line (webhooks can't reply),
- * `@silent` stays silent, and mentions never ping twice (`allowedMentions: { parse: [] }` — the
- * original already pinged). Messages that can't be carried over whole (stickers, polls, oversized
+ * the repost always goes out `@silent` and its mentions never ping (`allowedMentions: { parse: [] }`):
+ * the original already notified everyone once. Messages that can't be carried over whole (stickers, polls, oversized
  * attachments, a failed download) are left untouched.
  *
  * Order matters: the repost goes out first, so a failed send never loses the user's message.
@@ -310,7 +310,8 @@ export async function repostMessage(
     files: carried.files,
     allowedMentions: { parse: [] },
     ...(target.threadId ? { threadId: target.threadId } : {}),
-    ...(message.flags.has(MessageFlags.SuppressNotifications) ? { flags: MessageFlags.SuppressNotifications } : {}),
+    // Always @silent: the original already notified, so the repost must not notify a second time.
+    flags: MessageFlags.SuppressNotifications,
   };
 
   return withTemporaryWebhook(target.channel, identity, async (webhook): Promise<RepostOutcome> => {
