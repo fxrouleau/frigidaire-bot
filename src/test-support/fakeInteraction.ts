@@ -8,8 +8,11 @@
 // component or on a modal submitted from a message component, and showModal never on a modal submit.
 // Every response is recorded in call order with its visibility.
 import {
+  type ApplicationCommandOptionChoiceData,
   ApplicationCommandType,
+  type AutocompleteInteraction,
   type ButtonInteraction,
+  type ChatInputCommandInteraction,
   type Client,
   Collection,
   ComponentType,
@@ -401,6 +404,74 @@ export function createFakeUserCommandInteraction(
       targetMember,
     }),
   );
+}
+
+/** Slash command options as discord.js reads them: the subcommand and the string options given. */
+export type FakeSlashOptions = { subcommand?: string; strings?: Record<string, string> };
+
+function slashOptions(opts: FakeSlashOptions, focused?: string) {
+  const strings = opts.strings ?? {};
+  return {
+    getSubcommand: () => {
+      if (!opts.subcommand) throw new TypeError('no subcommand');
+      return opts.subcommand;
+    },
+    getString: (name: string, required?: boolean) => {
+      const value = strings[name];
+      if (value === undefined && required) throw new TypeError(`missing required option ${name}`);
+      return value ?? null;
+    },
+    getFocused: (full?: boolean) => {
+      if (!focused) throw new TypeError('no focused option');
+      const value = strings[focused] ?? '';
+      return full ? { name: focused, value } : value;
+    },
+  };
+}
+
+/** A slash (chat input) command interaction. */
+export function createFakeChatInputInteraction(
+  opts: FakeInteractionOptions & FakeSlashOptions,
+): FakeInteractionHandle<ChatInputCommandInteraction> {
+  return handle(
+    buildInteraction({ ...opts, kind: 'command' }, ApplicationCommandType.ChatInput, {
+      options: slashOptions(opts),
+      isContextMenuCommand: () => false,
+      isChatInputCommand: () => true,
+      isAutocomplete: () => false,
+    }),
+  );
+}
+
+/** An autocomplete request while the invoker types into option `focused`; `choices()` = what was answered. */
+export function createFakeAutocompleteInteraction(
+  opts: Pick<FakeInteractionOptions, 'commandName' | 'invokerId' | 'invokerUsername'> &
+    FakeSlashOptions & { focused: string; failRespond?: unknown },
+): { interaction: AutocompleteInteraction; responses: Array<ApplicationCommandOptionChoiceData<string>[]> } {
+  const responses: Array<ApplicationCommandOptionChoiceData<string>[]> = [];
+  const interaction = {
+    id: 'autocomplete-1',
+    commandName: opts.commandName,
+    user: { id: opts.invokerId ?? 'invoker-1', username: opts.invokerUsername ?? 'invoker' },
+    client: { user: { id: 'bot-1' }, application: { id: 'bot-1' } },
+    options: slashOptions(opts, opts.focused),
+    responded: false,
+    isAutocomplete: () => true,
+    isChatInputCommand: () => false,
+    async respond(choices: ApplicationCommandOptionChoiceData<string>[]) {
+      if (opts.failRespond) throw opts.failRespond;
+      if (interaction.responded) throw new Error('already responded');
+      if (choices.length > 25) throw new RangeError('at most 25 choices');
+      for (const c of choices) {
+        if (c.name.length < 1 || c.name.length > 100 || String(c.value).length > 100) {
+          throw new RangeError(`invalid choice ${JSON.stringify(c)}`);
+        }
+      }
+      interaction.responded = true;
+      responses.push(choices);
+    },
+  };
+  return { interaction: interaction as unknown as AutocompleteInteraction, responses };
 }
 
 export type FakeComponentOptions = Omit<FakeInteractionOptions, 'commandName'> & {

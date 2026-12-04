@@ -52,14 +52,37 @@ export type ModelPricing = { promptUsdPerToken: number; completionUsdPerToken: n
 
 type CatalogEntry = {
   id?: unknown;
+  name?: unknown;
+  created?: unknown;
   context_length?: unknown;
   knowledge_cutoff?: unknown;
-  architecture?: { input_modalities?: unknown };
+  architecture?: { input_modalities?: unknown; output_modalities?: unknown };
   reasoning?: { supported_efforts?: unknown; mandatory?: unknown } | null;
   pricing?: unknown;
 };
 
-type ParsedEntry = { info?: ModelInfo; contextLength?: number; pricing?: ModelPricing; knowledgeCutoff?: string };
+type ParsedEntry = {
+  info?: ModelInfo;
+  contextLength?: number;
+  pricing?: ModelPricing;
+  knowledgeCutoff?: string;
+  /** Display name ("DeepSeek: DeepSeek V4.1 Flash"), creation time (epoch s), output modalities. */
+  name?: string;
+  created?: number;
+  outputModalities?: ReadonlySet<string>;
+};
+
+/** One model of the list, as the model picker sees it (src/ai/modelResolver.ts). */
+export type CatalogModel = {
+  id: string;
+  name: string;
+  /** Epoch seconds; 0 when unlisted. */
+  created: number;
+  inputModalities: ReadonlySet<string>;
+  outputModalities: ReadonlySet<string>;
+  /** At least one endpoint serving it is on OpenRouter's zero-data-retention list. */
+  zdr: boolean;
+};
 
 export type EndpointInfo = { provider: string; tag: string; zdr: boolean };
 
@@ -309,6 +332,38 @@ export class ModelCatalog {
     return this.lookup(model)?.info;
   }
 
+  // ---- The model picker (live model settings: loose names, autocomplete) ----
+
+  /**
+   * Every listed model with its ZDR status (any endpoint on the ZDR list), for picking a model by name.
+   * Waits at most `waitMs` for the two lists (autocomplete must answer within Discord's 3 s); undefined when
+   * either list is unavailable, so a caller can't mistake "unknown" for "not ZDR".
+   */
+  async listModels(waitMs = 10_000): Promise<CatalogModel[] | undefined> {
+    if (!this.enabled) return undefined;
+    const loading = [this.models.refresh(), this.zdrList.refresh()].filter((p) => p !== undefined);
+    if (loading.length > 0 && (this.models.value === undefined || this.zdrList.value === undefined)) {
+      await withDeadline(Promise.all(loading), waitMs);
+    }
+    const models = this.models.value;
+    const zdr = this.zdrList.value;
+    if (!models || !zdr) return undefined;
+    const zdrIds = new Set<string>();
+    for (const key of zdr) zdrIds.add(key.slice(0, key.indexOf('\u0000')));
+    const list: CatalogModel[] = [];
+    for (const [id, entry] of models) {
+      list.push({
+        id,
+        name: entry.name ?? id,
+        created: entry.created ?? 0,
+        inputModalities: entry.info?.inputModalities ?? new Set(),
+        outputModalities: entry.outputModalities ?? new Set(),
+        zdr: zdrIds.has(id),
+      });
+    }
+    return list;
+  }
+
   // ---- Endpoint coverage (routing-blind endpoints such as speech-to-text) ----
 
   /**
@@ -365,6 +420,9 @@ export class ModelCatalog {
         contextLength: parseContextLength(raw.context_length),
         pricing: parsePricing(raw.pricing),
         knowledgeCutoff: parseKnowledgeCutoff(raw.knowledge_cutoff),
+        name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : undefined,
+        created: typeof raw.created === 'number' && Number.isFinite(raw.created) ? raw.created : undefined,
+        outputModalities: new Set(stringArray(raw.architecture?.output_modalities) ?? []),
       };
       if (entry.info || entry.contextLength !== undefined || entry.pricing || entry.knowledgeCutoff) {
         models.set(raw.id, entry);

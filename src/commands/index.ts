@@ -4,7 +4,7 @@
 // overwrite (guild.commands.set), which is idempotent — unchanged commands don't count against Discord's
 // 200-creates-per-day limit, and guild commands update instantly where global ones take up to an hour.
 // The overwrite replaces ALL of this application's commands in the guild, so every guild command the bot
-// has must be listed in COMMANDS.
+// has must be in the payload: COMMANDS plus the owner's slash commands (settingsCommands.ts).
 //
 // Dispatch: interactionCreate hands every context-menu interaction to handleContextMenuCommand(), which
 // finds the command and runs it behind one error boundary: an expected outcome (CommandError) becomes a
@@ -29,6 +29,7 @@ import { askFridge } from './askFridge';
 import { createCompletion } from './completion';
 import { rememberThis } from './rememberThis';
 import { discordErrorCode, failPrivately, LINES } from './respond';
+import { settingsCommandPayloads } from './settingsCommands';
 import { summarizeFromHere } from './summarizeFromHere';
 import { summarizeFromMessage } from './summary';
 import { transcribe } from './transcribe';
@@ -63,6 +64,13 @@ export function commandPayloads(
   return commands.map((command) => ({ name: command.name, type: command.type }));
 }
 
+/** Everything registered in a guild: the context menus, then the owner's slash commands. */
+export function guildCommandPayloads(
+  commands: readonly ContextMenuCommand[] = COMMANDS,
+): ApplicationCommandDataResolvable[] {
+  return [...commandPayloads(commands), ...settingsCommandPayloads()];
+}
+
 export function findCommand(
   name: string,
   type: ApplicationCommandType,
@@ -80,7 +88,7 @@ export async function registerGuildCommands(
   commands: readonly ContextMenuCommand[] = COMMANDS,
 ): Promise<void> {
   const enabled = config.commands.enabled;
-  const payload = enabled ? commandPayloads(commands) : [];
+  const payload = enabled ? guildCommandPayloads(commands) : [];
   const guilds = [...client.guilds.cache.values()];
   if (guilds.length === 0) {
     logger.warn('commands: the bot is in no guild, nothing to register');
@@ -93,8 +101,8 @@ export async function registerGuildCommands(
         const registered = await guild.commands.set(payload);
         logger.info(
           enabled
-            ? `commands: registered ${registered.size} context-menu command(s) in ${guild.name}`
-            : `commands: COMMANDS_ENABLED is off, cleared context-menu commands in ${guild.name}`,
+            ? `commands: registered ${registered.size} command(s) in ${guild.name}`
+            : `commands: COMMANDS_ENABLED is off, cleared the commands in ${guild.name}`,
         );
       } catch (error) {
         if (discordErrorCode(error) === MISSING_ACCESS) {
@@ -106,7 +114,7 @@ export async function registerGuildCommands(
           );
           return;
         }
-        logger.warn(`commands: registering context-menu commands in ${guild.name} failed:`, error);
+        logger.warn(`commands: registering commands in ${guild.name} failed:`, error);
       }
     }),
   );

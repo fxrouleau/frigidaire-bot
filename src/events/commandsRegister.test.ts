@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commandPayloads } from '../commands';
+import { guildCommandPayloads } from '../commands';
 import { createFakeGuild, createFakeReadyClient } from '../test-support/fakeInteraction';
 import commandsRegisterEvent from './commandsRegister';
 
@@ -17,10 +17,10 @@ describe('commandsRegister', () => {
     expect(commandsRegisterEvent.once).toBe(true);
   });
 
-  it('registers the context-menu commands in the guilds the client is in', async () => {
+  it('registers the context-menu and slash commands in the guilds the client is in', async () => {
     const { guild, recorders } = createFakeGuild();
     await commandsRegisterEvent.execute(createFakeReadyClient([guild]));
-    expect(recorders.commandsSet.calls).toEqual([[commandPayloads()]]);
+    expect(recorders.commandsSet.calls).toEqual([[guildCommandPayloads()]]);
   });
 
   it('never rejects when Discord refuses', async () => {

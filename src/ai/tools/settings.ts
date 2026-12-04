@@ -2,10 +2,24 @@
 // (src/runtimeSettings.ts). Owner-only (BOT_OWNER_USER_IDS, else the application owner): the requester is
 // the author of the message being answered, so nobody else can talk the bot into flipping a switch, and a
 // web page or another member quoting "change X" never counts. Every change is logged and posted to the report
-// channel.
+// channel. A model setting takes a loose name too ("deepseek 4.1"): it is looked up in OpenRouter's model
+// list (src/ai/modelResolver.ts), and find_models searches that list. The /model and /settings slash commands
+// (src/commands/slash/) change settings through applySettingChange() too.
+import type { Client } from 'discord.js';
 import { isBotOwner } from '../../botOwner';
 import { logger } from '../../logger';
-import { changeSetting, listSettings, RUNTIME_SETTINGS } from '../../runtimeSettings';
+import {
+  changeSetting,
+  listSettings,
+  MODEL_SETTINGS,
+  type ModelLister,
+  modelNeedsFor,
+  RUNTIME_SETTINGS,
+  resolveSettingValue,
+  type SettingChange,
+} from '../../runtimeSettings';
+import { getModelCatalog } from '../modelCatalog';
+import { describeModel, searchModels } from '../modelResolver';
 import { requesterOf } from '../people';
 import { sendToReportChannel } from '../reportChannel';
 import type { ToolDefinition, ToolHandlerContext } from '../types';
@@ -39,7 +53,11 @@ const changeSettingTool: ToolDefinition = {
     type: 'object',
     properties: {
       name: { type: 'string', enum: Object.keys(RUNTIME_SETTINGS), description: 'The setting (env variable name).' },
-      value: { type: 'string', description: 'The new value, e.g. "false", "0.8", "shadow", "vendor/model".' },
+      value: {
+        type: 'string',
+        description:
+          'The new value, e.g. "false", "0.8", "shadow". A model setting takes an OpenRouter id ("vendor/model") or the name the owner used ("deepseek 4.1"): it is matched against the live model list (zero-data-retention providers only, the newest dated version), and an ambiguous name comes back with the candidates to ask about.',
+      },
       reset: { type: 'boolean', description: 'true: drop the live override and use the .env value again.' },
     },
     required: ['name'],
@@ -53,23 +71,89 @@ const changeSettingTool: ToolDefinition = {
     const value = typeof args.value === 'string' ? args.value : undefined;
     if (!reset && value === undefined) return 'Not changed: give a value, or reset: true.';
 
-    const result = changeSetting(name, reset ? undefined : value, requester.id);
-    if (!result.ok) return `Not changed: ${result.error}`;
-    const { change } = result;
-    logger.info(
-      `runtime settings: ${requester.name} (${requester.id}) set ${name}: ${change.before} → ${change.after}`,
-    );
-    if (ctx.message.client) {
-      await sendToReportChannel(
-        ctx.message.client,
-        `-# ⚙️ setting · ${requester.name} changed \`${name}\`: ${change.before} → ${change.after}`,
-      );
-    }
-    return [
-      `Changed ${name}: ${change.before} → ${change.after}.`,
-      change.restart ? 'It applies after the next restart (read once at startup).' : 'It applies right away.',
-    ].join(' ');
+    const result = await applySettingChange({
+      client: ctx.message.client ?? undefined,
+      name,
+      value: reset ? undefined : value,
+      requester,
+    });
+    return result.ok ? result.text : `Not changed: ${result.error}`;
   },
 };
 
-export const settingsTools: ToolDefinition[] = [listSettingsTool, changeSettingTool];
+const findModelsTool: ToolDefinition = {
+  name: 'find_models',
+  description:
+    "Search OpenRouter's model list for models the bot may use (only ones with a zero-data-retention provider), newest first, e.g. before changing a model setting to something the owner named loosely. Owner only. Pass the setting to keep only models that can do that job (read images, make images, watch videos).",
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Words of the model name, e.g. "deepseek 4.1". Empty: the newest models.' },
+      setting: { type: 'string', enum: [...MODEL_SETTINGS], description: 'The model setting it is for.' },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+  handler: async (ctx, args) => {
+    if (!(await requesterIsOwner(ctx)).owner) return NOT_OWNER;
+    const query = typeof args.query === 'string' ? args.query : '';
+    const setting = typeof args.setting === 'string' ? args.setting.trim().toUpperCase() : undefined;
+    const models = await getModelCatalog().listModels();
+    if (!models) return "OpenRouter's model list can't be reached right now.";
+    const found = searchModels(query, models, (setting && modelNeedsFor(setting)) || {}, 15);
+    if (found.length === 0) return `No usable model matches "${query}".`;
+    return [
+      `Models matching "${query}" (newest dated version is usually the one to pick):`,
+      ...found.map((m) => `- ${describeModel(m)}`),
+    ].join('\n');
+  },
+};
+
+export type SettingChangeRequest = {
+  client?: Client;
+  name: string;
+  /** undefined resets to the .env value. */
+  value: string | undefined;
+  requester: { id: string; name: string };
+  /** Default: the shared model catalog. */
+  catalog?: ModelLister;
+};
+
+/**
+ * Resolves, validates, saves and applies one setting change for the owner (the caller checked), then logs it
+ * and posts the report line. `text` says what changed for the owner (or the model) to read.
+ */
+export async function applySettingChange(
+  request: SettingChangeRequest,
+): Promise<{ ok: true; text: string; change: SettingChange } | { ok: false; error: string }> {
+  const { name, requester } = request;
+  if (!RUNTIME_SETTINGS[name]) return { ok: false, error: `${name} is not a setting I can change.` };
+  let value: string | undefined;
+  let notes: string[] = [];
+  if (request.value !== undefined) {
+    const resolved = await resolveSettingValue(name, request.value, request.catalog ?? getModelCatalog());
+    if (!resolved.ok) return resolved;
+    value = resolved.value;
+    notes = resolved.notes;
+  }
+  const result = changeSetting(name, value, requester.id);
+  if (!result.ok) return result;
+  const { change } = result;
+  logger.info(
+    `runtime settings: ${requester.name} (${requester.id}) set ${name}: ${change.before} → ${change.after}${notes.length ? ` (${notes.join('; ')})` : ''}`,
+  );
+  if (request.client) {
+    await sendToReportChannel(
+      request.client,
+      `-# ⚙️ setting · ${requester.name} changed \`${name}\`: ${change.before} → ${change.after}`,
+    );
+  }
+  const text = [
+    `Changed ${name}: ${change.before} → ${change.after}.`,
+    ...notes.map((note) => `(${note}.)`),
+    change.restart ? 'It applies after the next restart (read once at startup).' : 'It applies right away.',
+  ].join(' ');
+  return { ok: true, text, change };
+}
+
+export const settingsTools: ToolDefinition[] = [listSettingsTool, changeSettingTool, findModelsTool];
