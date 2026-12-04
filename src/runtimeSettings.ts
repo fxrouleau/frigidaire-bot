@@ -6,9 +6,8 @@
 //
 // Deliberately narrow: only the settings listed here (feature switches, thresholds, models), never secrets,
 // tokens, URLs, ids or who the owner is, and every value is validated against the same rules config.ts
-// parses with, so a typo is refused instead of silently falling back to the default. A few settings are read
-// once at startup (the chat model is fixed when the provider is built): those say so and apply after a
-// restart.
+// parses with, so a typo is refused instead of silently falling back to the default. Everything applies
+// without a restart; the chat model and its fallbacks from the next turn (src/ai/providerRegistry.ts).
 import type { CatalogModel } from './ai/modelCatalog';
 import { describeModel, type ModelNeeds, resolveModel } from './ai/modelResolver';
 import { configSource, DREAM_REASONING_EFFORTS, setConfigOverride } from './config';
@@ -25,8 +24,8 @@ type SettingKind =
 
 export type SettingSpec = SettingKind & {
   description: string;
-  /** Read once at startup: a change applies after the next restart. */
-  restart?: boolean;
+  /** Read once per chat turn: a turn under way finishes on the old value. */
+  nextTurn?: boolean;
 };
 
 const MODEL_ID = /^~?[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i;
@@ -38,13 +37,13 @@ export const RUNTIME_SETTINGS: Record<string, SettingSpec> = {
     kind: 'model',
     needs: { input: ['image'] },
     description: 'the chat model (must read images)',
-    restart: true,
+    nextTurn: true,
   },
   CHAT_FALLBACK_MODELS: {
     kind: 'models',
     needs: { input: ['image'] },
     description: 'csv of chat fallback models',
-    restart: true,
+    nextTurn: true,
   },
   LEARNER_MODEL: { kind: 'model', description: 'memory capture model' },
   IMAGE_MODEL: { kind: 'model', needs: { output: 'image' }, description: 'generate_image model' },
@@ -289,7 +288,7 @@ export function loadRuntimeSettings(): string[] {
   return applied;
 }
 
-export type SettingChange = { name: string; before: string; after: string; restart: boolean };
+export type SettingChange = { name: string; before: string; after: string; nextTurn: boolean };
 
 /** What a setting reads as now: the override, the .env value, or "default". */
 export function describeCurrent(name: string): string {
@@ -324,7 +323,7 @@ export function changeSetting(
       .run(name, checked.value, updatedBy, now);
     setConfigOverride(name, checked.value);
   }
-  return { ok: true, change: { name, before, after: describeCurrent(name), restart: spec.restart === true } };
+  return { ok: true, change: { name, before, after: describeCurrent(name), nextTurn: spec.nextTurn === true } };
 }
 
 /** One line per changeable setting with its current value, for the list tool. */
@@ -340,6 +339,6 @@ export function listSettings(): string[] {
             : spec.kind === 'model'
               ? 'model id'
               : 'csv of model ids';
-    return `${name} = ${describeCurrent(name)} · ${accepts} · ${spec.description}${spec.restart ? ' (applies after a restart)' : ''}`;
+    return `${name} = ${describeCurrent(name)} · ${accepts} · ${spec.description}${spec.nextTurn ? ' (from the next reply)' : ''}`;
   });
 }

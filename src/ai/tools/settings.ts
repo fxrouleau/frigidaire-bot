@@ -151,7 +151,9 @@ export async function applySettingChange(
   const text = [
     `Changed ${name}: ${change.before} → ${change.after}.`,
     ...notes.map((note) => `(${note}.)`),
-    change.restart ? 'It applies after the next restart (read once at startup).' : 'It applies right away.',
+    change.nextTurn
+      ? 'It applies from the next reply; one already under way finishes on the old model.'
+      : 'It applies right away.',
   ].join(' ');
   return { ok: true, text, change };
 }

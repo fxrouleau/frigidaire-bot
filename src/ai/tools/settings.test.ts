@@ -132,7 +132,7 @@ describe('settings tools', () => {
     expect(config.gate.enabled).toBe(false);
 
     expect(await changeTool.handler(ctx(OWNER), { name: 'MEMORY_DREAM_MODEL', value: 'x' })).toMatch(/^Not changed/);
-    expect(await changeTool.handler(ctx(OWNER), { name: 'CHAT_MODEL', value: 'a/b' })).toContain('after the next restart');
+    expect(await changeTool.handler(ctx(OWNER), { name: 'CHAT_MODEL', value: 'a/b' })).toContain('applies from the next reply');
 
     expect(await changeTool.handler(ctx(OWNER), { name: 'GATE_ENABLED', reset: true })).toContain('→ default');
     expect(config.gate.enabled).toBe(true);
