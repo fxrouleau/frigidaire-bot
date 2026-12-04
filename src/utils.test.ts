@@ -149,7 +149,12 @@ describe('repostMessage', () => {
     expect(fake.webhooks).toHaveLength(1);
     const hook = fake.webhooks[0];
     expect(hook.send.calls).toHaveLength(1);
-    expect(sentPayload(fake)).toEqual({ content: 'new content', files: [], allowedMentions: { parse: [] } });
+    expect(sentPayload(fake)).toEqual({
+      content: 'new content',
+      files: [],
+      allowedMentions: { parse: [] },
+      flags: MessageFlags.SuppressNotifications,
+    });
     expect(hook.delete.calls).toHaveLength(1);
     expect(outcome.status).toBe('reposted');
   });
@@ -275,6 +280,14 @@ describe('repostMessage', () => {
     const fake = createFakeMessage({ flags: MessageFlags.SuppressNotifications });
 
     await repostMessage(fake.message, 'shh', { fetch: noFetch });
+
+    expect(sentPayload(fake).flags).toBe(MessageFlags.SuppressNotifications);
+  });
+
+  it('posts the repost @silent even when the original notified (no second notification)', async () => {
+    const fake = createFakeMessage();
+
+    await repostMessage(fake.message, 'https://fxtwitter.com/u/status/1', { fetch: noFetch });
 
     expect(sentPayload(fake).flags).toBe(MessageFlags.SuppressNotifications);
   });

@@ -1,4 +1,4 @@
-import { ChannelType } from 'discord.js';
+import { ChannelType, MessageFlags } from 'discord.js';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JudgeInput } from './ai/messageJudge';
@@ -8,6 +8,9 @@ import { getRelay } from './relay';
 import { BotDb, setBotDbForTesting } from './storage/botDb';
 import { createFakeMessage } from './test-support/fakeDiscord';
 import type { sendViaWebhook } from './utils';
+
+/** How every regret repost goes out: no pings, and @silent (no second notification). */
+const SILENT_NO_PINGS = { allowedMentions: { parse: [] }, flags: MessageFlags.SuppressNotifications };
 
 const JASPER = 'jasper-id';
 const T0 = 1_000_000;
@@ -104,7 +107,7 @@ describe('DeletedMessageReposter', () => {
     expect(channel.id).toBe('channel-1');
     expect(identity).toEqual({ name: 'Jasper', avatar: 'https://cdn.example/avatar.png' });
     // Never pings again: the original already did.
-    expect(payload).toEqual([{ content: 'something edgy', allowedMentions: { parse: [] } }]);
+    expect(payload).toEqual([{ content: 'something edgy', ...SILENT_NO_PINGS }]);
   });
 
   it("watches a member's linked side account too, and reposts it as that account", async () => {
@@ -233,7 +236,7 @@ describe('DeletedMessageReposter', () => {
     const shown = await sharp(Buffer.from(image.slice('data:image/jpeg;base64,'.length), 'base64')).metadata();
     expect([shown.width, shown.height]).toEqual([768, 384]);
     const [, , payload] = sendCalls[0];
-    expect(payload).toEqual([{ files: [{ attachment: bytes, name: 'spicy.png' }], allowedMentions: { parse: [] } }]);
+    expect(payload).toEqual([{ files: [{ attachment: bytes, name: 'spicy.png' }], ...SILENT_NO_PINGS }]);
   });
 
   it("judges a GIF from Discord's picker by what it shows, and reposts the link (Discord embeds it again)", async () => {
@@ -266,7 +269,7 @@ describe('DeletedMessageReposter', () => {
 
     expect(judgeCalls[0]).toMatchObject({ text: gifUrl, mediaNotes: ['gif on Klipy "Some Reaction": tags: reaction'] });
     expect(judgeCalls[0].visuals).toHaveLength(1);
-    expect(sendCalls[0][2]).toEqual([{ content: gifUrl, allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: gifUrl, ...SILENT_NO_PINGS }]);
   });
 
   it("signs a favorited GIF's unsigned CDN link, judges it by its frames, and reposts the link", async () => {
@@ -299,7 +302,7 @@ describe('DeletedMessageReposter', () => {
     expect(judgeCalls[0].visuals).toHaveLength(1);
     expect(judgeCalls[0].visuals[0].label).toMatch(/^linked GIF twitter-gif-1\.gif \(animated, 3 frames/);
     expect(judgeCalls[0].visuals[0].frames).toHaveLength(3);
-    expect(sendCalls[0][2]).toEqual([{ content: favorite, allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: favorite, ...SILENT_NO_PINGS }]);
   });
 
   it('never judges a message that was only a link it could not open: left deleted as undecided', async () => {
@@ -354,7 +357,7 @@ describe('DeletedMessageReposter', () => {
       attachmentNames: ['clip.mp4'],
       mediaNotes: ['video clip.mp4 (0:09), said: "something unrepeatable"'],
     });
-    expect(sendCalls[0][2]).toEqual([{ files: [{ attachment: bytes, name: 'clip.mp4' }], allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ files: [{ attachment: bytes, name: 'clip.mp4' }], ...SILENT_NO_PINGS }]);
   });
 
   it('looks at nothing in "always" mode: every qualifying deletion is reposted as is', async () => {
@@ -408,7 +411,7 @@ describe('DeletedMessageReposter', () => {
     expect(shrinkCalls).toHaveLength(1);
     expect(shrinkCalls[0]).toBe(original);
     expect(sendCalls[0][2]).toEqual([
-      { content: 'oops', allowedMentions: { parse: [] }, files: [{ attachment: shrunk, name: 'IMG_0042.mp4' }] },
+      { content: 'oops', ...SILENT_NO_PINGS, files: [{ attachment: shrunk, name: 'IMG_0042.mp4' }] },
     ]);
     expect(reposter.heldBytes).toBe(0);
   });
@@ -431,7 +434,7 @@ describe('DeletedMessageReposter', () => {
     const captioned = jasperMessage({ content: 'caption', attachments: [video] });
     crashing.reposter.observe(captioned.message);
     expect(await crashing.reposter.handleDelete(captioned.message)).toBe('reposted');
-    expect(crashing.sendCalls[0][2]).toEqual([{ content: 'caption', allowedMentions: { parse: [] } }]);
+    expect(crashing.sendCalls[0][2]).toEqual([{ content: 'caption', ...SILENT_NO_PINGS }]);
   });
 
   it('never downloads what could not be reposted: a picture over the limit, a video over 100 MB', async () => {
@@ -447,7 +450,7 @@ describe('DeletedMessageReposter', () => {
     expect(fetchCalls).toEqual([]);
     expect(reposter.heldBytes).toBe(0);
     expect(await reposter.handleDelete(fake.message)).toBe('reposted');
-    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy', allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy', ...SILENT_NO_PINGS }]);
   });
 
   it('holds at most 300 MB of big videos at once, and frees them as snapshots go', async () => {
@@ -491,7 +494,7 @@ describe('DeletedMessageReposter', () => {
 
     reposter.observe(fake.message);
     expect(await reposter.handleDelete(fake.message)).toBe('reposted');
-    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy', allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy', ...SILENT_NO_PINGS }]);
   });
 
   it('never re-pings anyone: @everyone, roles and users in a reposted regret stay inert', async () => {
@@ -500,7 +503,7 @@ describe('DeletedMessageReposter', () => {
 
     reposter.observe(fake.message);
     expect(await reposter.handleDelete(fake.message)).toBe('reposted');
-    expect(sendCalls[0][2]).toEqual([{ content: '@everyone <@&42> <@7> lol', allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: '@everyone <@&42> <@7> lol', ...SILENT_NO_PINGS }]);
   });
 
   it("reposts a Nitro-length regret in webhook-sized chunks, files on the last, each one recorded as theirs", async () => {
@@ -519,8 +522,8 @@ describe('DeletedMessageReposter', () => {
     expect(sendCalls).toHaveLength(1);
     const payloads = sendCalls[0][2];
     expect(payloads).toEqual([
-      { content: 'a'.repeat(1500), allowedMentions: { parse: [] } },
-      { content: 'b'.repeat(1500), allowedMentions: { parse: [] }, files: [{ attachment: bytes, name: 'pic.png' }] },
+      { content: 'a'.repeat(1500), ...SILENT_NO_PINGS },
+      { content: 'b'.repeat(1500), ...SILENT_NO_PINGS, files: [{ attachment: bytes, name: 'pic.png' }] },
     ]);
     expect(getRelay('repost-1-0')).toMatchObject({ authorId: JASPER, kind: 'regret', originalId: 'm1' });
     expect(getRelay('repost-1-1')).toMatchObject({ authorId: JASPER, kind: 'regret', originalId: 'm1' });
@@ -609,7 +612,7 @@ describe('DeletedMessageReposter: edits', () => {
     expect(sendCalls).toHaveLength(1);
     const [, identity, payload] = sendCalls[0];
     expect(identity).toMatchObject({ name: 'Jasper' });
-    expect(payload).toEqual([{ content: `something edgy\n${EDIT_LINE}`, allowedMentions: { parse: [] } }]);
+    expect(payload).toEqual([{ content: `something edgy\n${EDIT_LINE}`, ...SILENT_NO_PINGS }]);
     // Theirs, and no originalId: the edited message is still up, nothing may treat the repost as a copy of it.
     const relay = getRelay('repost-1-0');
     expect(relay).toMatchObject({ authorId: JASPER, kind: 'regret' });
@@ -625,7 +628,7 @@ describe('DeletedMessageReposter: edits', () => {
     expect(sendCalls).toHaveLength(0);
 
     expect(await reposter.handleDelete(edited)).toBe('reposted');
-    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy, fixed the typo', allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy, fixed the typo', ...SILENT_NO_PINGS }]);
     // The deletion reused the edit's verdict on that version.
     expect(judgeCalls.map((c) => c.text)).toEqual(['something edgy', 'something edgy, fixed the typo']);
   });
@@ -637,7 +640,7 @@ describe('DeletedMessageReposter: edits', () => {
     const edited = jasperMessage({ content: 'something edgy' }).message;
     expect(await reposter.handleEdit(edited)).toBe('not-edgy');
     expect(await reposter.handleDelete(edited)).toBe('reposted');
-    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy', allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: 'something edgy', ...SILENT_NO_PINGS }]);
   });
 
   it('edited away, then deleted: reposted once, at the edit', async () => {
@@ -683,7 +686,7 @@ describe('DeletedMessageReposter: edits', () => {
 
     expect(await reposter.handleEdit(jasperMessage({ content: 'look' }).message)).toBe('reposted');
     expect(sendCalls[0][2]).toEqual([
-      { content: `look\n${EDIT_LINE}`, allowedMentions: { parse: [] }, files: [{ attachment: bytes, name: 'spicy.png' }] },
+      { content: `look\n${EDIT_LINE}`, ...SILENT_NO_PINGS, files: [{ attachment: bytes, name: 'spicy.png' }] },
     ]);
   });
 
@@ -727,6 +730,6 @@ describe('DeletedMessageReposter: edits', () => {
     expect(await reposter.handleEdit(edited)).toBe('ignored');
     expect(await reposter.handleDelete(edited)).toBe('reposted');
     expect(judgeCalls).toHaveLength(0);
-    expect(sendCalls[0][2]).toEqual([{ content: 'nvm', allowedMentions: { parse: [] } }]);
+    expect(sendCalls[0][2]).toEqual([{ content: 'nvm', ...SILENT_NO_PINGS }]);
   });
 });
