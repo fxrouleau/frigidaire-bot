@@ -81,7 +81,7 @@ describe('/model', () => {
     expect(fake.responses[0]).toMatchObject({ method: 'deferReply', ephemeral: true });
     const [answer] = fake.texts();
     expect(answer).toContain('Changed CHAT_MODEL: default → deepseek/deepseek-v4.1-flash-1017 (live override)');
-    expect(answer).toContain('after the next restart');
+    expect(answer).toContain('applies from the next reply');
     expect(config.models.chat).toBe('deepseek/deepseek-v4.1-flash-1017');
   });
 
