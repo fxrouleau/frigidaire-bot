@@ -9,6 +9,8 @@
 // parses with, so a typo is refused instead of silently falling back to the default. A few settings are read
 // once at startup (the chat model is fixed when the provider is built): those say so and apply after a
 // restart.
+import type { CatalogModel } from './ai/modelCatalog';
+import { describeModel, type ModelNeeds, resolveModel } from './ai/modelResolver';
 import { configSource, DREAM_REASONING_EFFORTS, setConfigOverride } from './config';
 import { logger } from './logger';
 import { getBotDb } from './storage/botDb';
@@ -17,8 +19,9 @@ type SettingKind =
   | { kind: 'bool' }
   | { kind: 'int' | 'number'; min: number; max?: number }
   | { kind: 'enum'; values: readonly string[] }
-  | { kind: 'model' }
-  | { kind: 'models' };
+  /** `needs`: what the model must do beyond reading and writing text (only checked against the live model list). */
+  | { kind: 'model'; needs?: ModelNeeds }
+  | { kind: 'models'; needs?: ModelNeeds };
 
 export type SettingSpec = SettingKind & {
   description: string;
@@ -31,11 +34,21 @@ const MODEL_ID = /^~?[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i;
 /** Every setting the bot may change on its own, by environment variable name. */
 export const RUNTIME_SETTINGS: Record<string, SettingSpec> = {
   // Models
-  CHAT_MODEL: { kind: 'model', description: 'the chat model (must read images)', restart: true },
-  CHAT_FALLBACK_MODELS: { kind: 'models', description: 'csv of chat fallback models', restart: true },
+  CHAT_MODEL: {
+    kind: 'model',
+    needs: { input: ['image'] },
+    description: 'the chat model (must read images)',
+    restart: true,
+  },
+  CHAT_FALLBACK_MODELS: {
+    kind: 'models',
+    needs: { input: ['image'] },
+    description: 'csv of chat fallback models',
+    restart: true,
+  },
   LEARNER_MODEL: { kind: 'model', description: 'memory capture model' },
-  IMAGE_MODEL: { kind: 'model', description: 'generate_image model' },
-  VIDEO_MODEL: { kind: 'model', description: 'the model that watches videos' },
+  IMAGE_MODEL: { kind: 'model', needs: { output: 'image' }, description: 'generate_image model' },
+  VIDEO_MODEL: { kind: 'model', needs: { input: ['video'] }, description: 'the model that watches videos' },
   EMOJI_USAGE_CAPTION_MODEL: { kind: 'model', description: 'the model that re-grounds emoji meanings from usage' },
   MEMORY_DREAM_MODEL: { kind: 'model', description: 'the nightly dream model (edits and bootstrap default to it)' },
   MEMORY_DREAM_REASONING: {
@@ -71,6 +84,7 @@ export const RUNTIME_SETTINGS: Record<string, SettingSpec> = {
   DELETE_REPOST_MODE: { kind: 'enum', values: ['edgy', 'always'], description: 'deleted-message reposts' },
   DELETE_REPOST_VISION_MODEL: {
     kind: 'model',
+    needs: { input: ['image'] },
     description: 'the model that judges what a deleted message showed (must read images)',
   },
   // Media and links
@@ -133,6 +147,101 @@ export function validateSetting(name: string, raw: string): { ok: true; value: s
       return { ok: true, value: ids.join(',') };
     }
   }
+}
+
+/** The settings that take a model id (the slash command's choices), in list order. */
+export const MODEL_SETTINGS: readonly string[] = Object.entries(RUNTIME_SETTINGS)
+  .filter(([, spec]) => spec.kind === 'model' || spec.kind === 'models')
+  .map(([name]) => name);
+
+/** What a model setting's model must do (the autocomplete's filter). */
+export function modelNeedsFor(name: string): ModelNeeds | undefined {
+  const spec = RUNTIME_SETTINGS[name];
+  return spec && (spec.kind === 'model' || spec.kind === 'models') ? (spec.needs ?? {}) : undefined;
+}
+
+/** The slice of the model catalog the resolver reads (a fake in tests). */
+export type ModelLister = { listModels(waitMs?: number): Promise<CatalogModel[] | undefined> };
+
+export type ResolvedSetting = { ok: true; value: string; notes: string[] } | { ok: false; error: string };
+
+function resolveOneModel(name: string, query: string, models: CatalogModel[], needs: ModelNeeds): ResolvedSetting {
+  const resolution = resolveModel(query, models, needs);
+  switch (resolution.kind) {
+    case 'exact':
+      return { ok: true, value: resolution.model.id, notes: [] };
+    case 'match': {
+      const versions = resolution.versions > 1 ? `, the newest of ${resolution.versions} versions` : '';
+      return {
+        ok: true,
+        value: resolution.model.id,
+        notes: [`"${query}" → ${describeModel(resolution.model)}${versions}`],
+      };
+    }
+    case 'ambiguous':
+      return {
+        ok: false,
+        error: `"${query}" fits several models for ${name}; ask which one: ${resolution.candidates.map(describeModel).join('; ')}.`,
+      };
+    case 'none': {
+      if (resolution.excluded.length === 0) {
+        return { ok: false, error: `no OpenRouter model matches "${query}". Check the name (find_models can search).` };
+      }
+      const why = resolution.excluded.map((e) => `${e.model.id}: ${e.reason}`).join('; ');
+      return { ok: false, error: `"${query}" matches no model ${name} can use (${why}).` };
+    }
+  }
+}
+
+/**
+ * validateSetting(), but a model setting's value is looked up in OpenRouter's model list first: an exact id
+ * or a loose name ("deepseek 4.1") resolves to a model with a zero-data-retention provider that can do the
+ * job, the newest version when several dated ones match; several different models is an error listing them.
+ * When the list can't be loaded, an id-shaped value is accepted as typed (with a note) and anything else is
+ * refused.
+ */
+export async function resolveSettingValue(name: string, raw: string, catalog: ModelLister): Promise<ResolvedSetting> {
+  const spec = RUNTIME_SETTINGS[name];
+  if (!spec || (spec.kind !== 'model' && spec.kind !== 'models')) {
+    const checked = validateSetting(name, raw);
+    return checked.ok ? { ok: true, value: checked.value, notes: [] } : checked;
+  }
+  const value = raw.trim().replace(/^["']|["']$/g, '');
+  if (!value) return { ok: false, error: 'Give a value, or reset the setting instead.' };
+  const queries =
+    spec.kind === 'model'
+      ? [value]
+      : value
+          .split(',')
+          .map((q) => q.trim())
+          .filter(Boolean);
+
+  const models = await catalog.listModels();
+  if (!models) {
+    const checked = validateSetting(name, queries.join(','));
+    if (!checked.ok) {
+      return {
+        ok: false,
+        error: `${checked.error} (OpenRouter's model list can't be reached right now, so only an exact id works.)`,
+      };
+    }
+    return {
+      ok: true,
+      value: checked.value,
+      notes: ["OpenRouter's model list couldn't be reached, so the id was set as typed, unchecked"],
+    };
+  }
+
+  const ids: string[] = [];
+  const notes: string[] = [];
+  for (const query of queries) {
+    const one = resolveOneModel(name, query, models, spec.needs ?? {});
+    if (!one.ok) return one;
+    ids.push(one.value);
+    notes.push(...one.notes);
+  }
+  const checked = validateSetting(name, ids.join(','));
+  return checked.ok ? { ok: true, value: checked.value, notes } : checked;
 }
 
 // ---- Persistence (bot.db) ----

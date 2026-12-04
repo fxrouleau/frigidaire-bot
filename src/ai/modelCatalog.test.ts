@@ -415,3 +415,65 @@ describe('ModelCatalog: endpoint coverage', () => {
     expect(await catalog.endpointCoverage('openai/whisper-large-v3')).toBeUndefined();
   });
 });
+
+describe('listModels (the model picker)', () => {
+  const listing = {
+    data: [
+      {
+        id: 'deepseek/deepseek-v4.1-flash-1017',
+        name: 'DeepSeek: DeepSeek V4.1 Flash (1017)',
+        created: 1_792_000_000,
+        architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+      },
+      {
+        id: 'closed/model',
+        name: 'Closed: Model',
+        created: 1_791_000_000,
+        architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+      },
+    ],
+  };
+  const zdr = {
+    data: [
+      { model_id: 'deepseek/deepseek-v4.1-flash-1017', tag: 'fireworks' },
+      { model_id: 'deepseek/deepseek-v4.1-flash-1017', tag: 'nebius/fp8' },
+    ],
+  };
+
+  it('lists every model with its names, age, modalities and whether any endpoint is ZDR', async () => {
+    const { catalog } = setup({ [MODELS_URL]: listing, [ZDR_ENDPOINTS_URL]: zdr });
+    const models = await catalog.listModels();
+    expect(models).toEqual([
+      {
+        id: 'deepseek/deepseek-v4.1-flash-1017',
+        name: 'DeepSeek: DeepSeek V4.1 Flash (1017)',
+        created: 1_792_000_000,
+        inputModalities: new Set(['text']),
+        outputModalities: new Set(['text']),
+        zdr: true,
+      },
+      {
+        id: 'closed/model',
+        name: 'Closed: Model',
+        created: 1_791_000_000,
+        inputModalities: new Set(['text', 'image']),
+        outputModalities: new Set(['text']),
+        zdr: false,
+      },
+    ]);
+  });
+
+  it('is undefined when either list is unavailable (never "not ZDR" by accident)', async () => {
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    expect(await setup({ [MODELS_URL]: listing }).catalog.listModels()).toBeUndefined();
+    expect(await setup({ [ZDR_ENDPOINTS_URL]: zdr }).catalog.listModels()).toBeUndefined();
+    expect(await new ModelCatalog({ enabled: false }).listModels()).toBeUndefined();
+  });
+
+  it('reads the recorded catalog fixture', async () => {
+    const { catalog } = setup({ [MODELS_URL]: CATALOG, [ZDR_ENDPOINTS_URL]: ZDR });
+    const models = (await catalog.listModels()) ?? [];
+    expect(models.length).toBeGreaterThan(0);
+    expect(models.find((m) => m.id === 'google/gemini-3.5-flash-lite')?.zdr).toBe(true);
+  });
+});

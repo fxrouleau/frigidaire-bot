@@ -2,17 +2,25 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearConfigOverrides, config } from '../../config';
-import { changeSetting, loadRuntimeSettings, RUNTIME_SETTINGS, validateSetting } from '../../runtimeSettings';
+import {
+  changeSetting,
+  loadRuntimeSettings,
+  type ModelLister,
+  RUNTIME_SETTINGS,
+  resolveSettingValue,
+  validateSetting,
+} from '../../runtimeSettings';
 import { BotDb, setBotDbForTesting } from '../../storage/botDb';
 import { createFakeMessage } from '../../test-support/fakeDiscord';
 import { FakeProvider } from '../../test-support/fakeProvider';
 import { toolDefinitions } from '../tools';
+import type { CatalogModel } from '../modelCatalog';
 import { createTurnEffects, type ToolHandlerContext } from '../types';
-import { settingsTools } from './settings';
+import { applySettingChange, settingsTools } from './settings';
 
 const OWNER = '500000000000000001';
 const MEMBER = '500000000000000002';
-const [listTool, changeTool] = settingsTools;
+const [listTool, changeTool, findTool] = settingsTools;
 
 function ctx(authorId: string): ToolHandlerContext {
   return {
@@ -128,5 +136,94 @@ describe('settings tools', () => {
 
     expect(await changeTool.handler(ctx(OWNER), { name: 'GATE_ENABLED', reset: true })).toContain('→ default');
     expect(config.gate.enabled).toBe(true);
+  });
+});
+
+function catalogModel(id: string, created: number, opts: { zdr?: boolean; input?: string[] } = {}): CatalogModel {
+  return {
+    id,
+    name: id,
+    created,
+    inputModalities: new Set(opts.input ?? ['text', 'image']),
+    outputModalities: new Set(['text']),
+    zdr: opts.zdr ?? true,
+  };
+}
+
+const LIST: CatalogModel[] = [
+  catalogModel('deepseek/deepseek-v4.1-flash', 10),
+  catalogModel('deepseek/deepseek-v4.1-flash-1017', 20, { input: ['text'] }),
+  catalogModel('deepseek/deepseek-v4-pro', 5),
+  catalogModel('deepseek/deepseek-v4-flash', 6),
+  catalogModel('z-ai/glm-5.3', 7),
+  catalogModel('closed/model', 8, { zdr: false }),
+];
+const lister = (models: CatalogModel[] | undefined): ModelLister => ({ listModels: async () => models });
+
+describe('model settings by name', () => {
+  it('resolves a loose name to the newest dated version, noting what it picked', async () => {
+    const r = await resolveSettingValue('MEMORY_DREAM_MODEL', 'DeepSeek 4.1', lister(LIST));
+    expect(r).toEqual({
+      ok: true,
+      value: 'deepseek/deepseek-v4.1-flash-1017',
+      notes: ['"DeepSeek 4.1" → deepseek/deepseek-v4.1-flash-1017, the newest of 2 versions'],
+    });
+  });
+
+  it("checks what the setting's model must do (the chat model reads images)", async () => {
+    // The 1017 release here reads no images, so the chat model gets the older one.
+    expect(await resolveSettingValue('CHAT_MODEL', 'deepseek 4.1', lister(LIST))).toMatchObject({
+      ok: true,
+      value: 'deepseek/deepseek-v4.1-flash',
+    });
+  });
+
+  it('refuses an ambiguous name with the candidates, and non-ZDR or unknown models', async () => {
+    const ambiguous = await resolveSettingValue('LEARNER_MODEL', 'deepseek 4', lister(LIST));
+    expect(ambiguous.ok).toBe(false);
+    if (!ambiguous.ok) expect(ambiguous.error).toMatch(/ask which one: deepseek\/deepseek-v4-flash; deepseek\/deepseek-v4-pro/);
+    const closed = await resolveSettingValue('LEARNER_MODEL', 'closed/model', lister(LIST));
+    expect(closed).toMatchObject({ ok: false, error: expect.stringContaining('no zero-data-retention provider') });
+    expect(await resolveSettingValue('LEARNER_MODEL', 'llama 9', lister(LIST))).toMatchObject({ ok: false });
+  });
+
+  it('resolves each entry of a model list', async () => {
+    expect(await resolveSettingValue('CHAT_FALLBACK_MODELS', 'glm 5.3, deepseek v4 pro', lister(LIST))).toMatchObject({
+      ok: true,
+      value: 'z-ai/glm-5.3,deepseek/deepseek-v4-pro',
+    });
+  });
+
+  it('takes an exact id as typed when the list is unreachable, and refuses a loose name then', async () => {
+    expect(await resolveSettingValue('LEARNER_MODEL', 'a/b', lister(undefined))).toMatchObject({ ok: true, value: 'a/b' });
+    expect(await resolveSettingValue('LEARNER_MODEL', 'deepseek 4.1', lister(undefined))).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("can't be reached"),
+    });
+  });
+
+  it('leaves other settings to validateSetting', async () => {
+    expect(await resolveSettingValue('GATE_ENABLED', 'Off', lister(LIST))).toEqual({ ok: true, value: 'off', notes: [] });
+  });
+
+  it('applies a resolved change with the note in the answer', async () => {
+    const result = await applySettingChange({
+      name: 'MEMORY_DREAM_MODEL',
+      value: 'deepseek 4.1',
+      requester: { id: OWNER, name: 'Owner' },
+      catalog: lister(LIST),
+    });
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) {
+      expect(result.text).toContain('Changed MEMORY_DREAM_MODEL: default → deepseek/deepseek-v4.1-flash-1017 (live override)');
+      expect(result.text).toContain('the newest of 2 versions');
+    }
+    expect(config.dream.model).toBe('deepseek/deepseek-v4.1-flash-1017');
+  });
+
+  it('find_models is owner only', async () => {
+    expect(await findTool.handler(ctx(MEMBER), { query: 'deepseek' })).toMatch(/^Refused/);
+    // Under Vitest the shared catalog never fetches.
+    expect(await findTool.handler(ctx(OWNER), { query: 'deepseek' })).toContain("can't be reached");
   });
 });

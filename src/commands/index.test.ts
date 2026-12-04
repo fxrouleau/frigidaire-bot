@@ -11,6 +11,7 @@ import {
 import {
   COMMANDS,
   commandPayloads,
+  guildCommandPayloads,
   defaultCommandDeps,
   findCommand,
   handleContextMenuCommand,
@@ -77,9 +78,11 @@ describe('registerGuildCommands', () => {
     const a = createFakeGuild({ id: 'g1', name: 'Main' });
     const b = createFakeGuild({ id: 'g2', name: 'Other' });
     await registerGuildCommands(createFakeReadyClient([a.guild, b.guild]));
-    expect(a.recorders.commandsSet.calls).toEqual([[commandPayloads()]]);
-    expect(b.recorders.commandsSet.calls).toEqual([[commandPayloads()]]);
-    expect(logged('INFO').some((l) => l.includes('registered 6 context-menu command(s) in Main'))).toBe(true);
+    const all = guildCommandPayloads();
+    expect(all).toHaveLength(commandPayloads().length + 2);
+    expect(a.recorders.commandsSet.calls).toEqual([[all]]);
+    expect(b.recorders.commandsSet.calls).toEqual([[all]]);
+    expect(logged('INFO').some((l) => l.includes('registered 8 command(s) in Main'))).toBe(true);
   });
 
   it('registers an empty set when COMMANDS_ENABLED is off, so the entries disappear', async () => {
@@ -102,7 +105,7 @@ describe('registerGuildCommands', () => {
     const fine = createFakeGuild({ id: 'g2' });
     await registerGuildCommands(createFakeReadyClient([broken.guild, fine.guild]));
     expect(fine.recorders.commandsSet.calls).toHaveLength(1);
-    expect(logged('WARN').some((l) => l.includes('registering context-menu commands'))).toBe(true);
+    expect(logged('WARN').some((l) => l.includes('registering commands'))).toBe(true);
   });
 
   it('warns when the bot is in no guild', async () => {
