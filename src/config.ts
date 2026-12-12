@@ -234,6 +234,24 @@ export function inspectLinkedAccounts(entries: string[]): LinkedAccountsParse {
 }
 
 /** Side account → final main account (see inspectLinkedAccounts). */
+// A Twitter/X handle: 1–15 letters, digits or underscores (matched case-insensitively).
+const TWITTER_HANDLE = /^\w{1,15}$/;
+
+/**
+ * Parses RAMBLE_TWEET_HANDLES (see config.ramble.tweetHandles): Twitter/X handles, a leading `@`
+ * optional, lowercased and deduplicated. Anything else is returned in `rejected`. Exported for tests.
+ */
+export function parseTweetHandles(entries: string[]): { handles: string[]; rejected: string[] } {
+  const handles: string[] = [];
+  const rejected: string[] = [];
+  for (const entry of entries.flatMap((e) => e.split(/[;\s]+/)).filter((e) => e.length > 0)) {
+    const handle = entry.replace(/^@/, '').toLowerCase();
+    if (!TWITTER_HANDLE.test(handle)) rejected.push(entry);
+    else if (!handles.includes(handle)) handles.push(handle);
+  }
+  return { handles, rejected };
+}
+
 export function parseLinkedAccounts(entries: string[]): Map<string, string> {
   return inspectLinkedAccounts(entries).links;
 }
@@ -863,6 +881,20 @@ export const config = {
 
   /** Redirecting a member's rambles to their own channel, judged on content (src/gate/). */
   ramble: {
+    /**
+     * Tweets by these Twitter/X handles (csv, `@` optional), linked by a RAMBLE_USER_IDS member, are
+     * link-fix reposted into RAMBLE_CHANNEL_ID instead of where they were posted (src/links/tweetRoutes.ts).
+     * Empty ⇒ off. Independent of the ramble judge: it only reuses who and where.
+     */
+    get tweetHandles(): string[] {
+      return parseTweetHandles(envCsv('RAMBLE_TWEET_HANDLES')).handles;
+    },
+    /** RAMBLE_TWEET_HANDLES entries that are not handles, one WARN line each. */
+    get tweetHandleProblems(): string[] {
+      return parseTweetHandles(envCsv('RAMBLE_TWEET_HANDLES')).rejected.map(
+        (entry) => `RAMBLE_TWEET_HANDLES: ignoring "${entry.slice(0, 40)}" (not a Twitter/X handle).`,
+      );
+    },
     /** Members whose rambles get redirected (side accounts resolve via LINKED_ACCOUNTS). Empty ⇒ feature off. */
     get userIds(): string[] {
       return envCsv('RAMBLE_USER_IDS');
@@ -1070,7 +1102,7 @@ function feature(name: string, enabled: boolean, details: string[] = [], offReas
  * (next to the Effective config line). Empty when everything parsed.
  */
 export function configWarnings(): string[] {
-  return [...config.server.linkedAccountProblems];
+  return [...config.server.linkedAccountProblems, ...config.ramble.tweetHandleProblems];
 }
 
 /**
@@ -1187,6 +1219,8 @@ export function describeEffectiveConfig(): string {
         // The free prefilter: a run of this many messages, or one message this long, goes to the judge.
         `run:${ramble.minMessages}`,
         `long:${ramble.longMessageChars}`,
+        // RAMBLE_TWEET_HANDLES: tweets by these handles are moved into the ramble channel.
+        ...(ramble.tweetHandles.length > 0 ? [`tweets:${ramble.tweetHandles.length}`] : []),
       ],
       ramble.userIds.length > 0 ? 'no-channel' : undefined,
     ),

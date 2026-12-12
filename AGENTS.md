@@ -437,6 +437,7 @@ Embed fixers are hobby scrapers that die regularly (zzinstagram.com was dead for
   - A reply gets a `-# ↪ replying to <Name> · <jump link>` line. The repost is always `@silent` (the original already notified, so nobody gets a second notification). `allowedMentions: { parse: [] }`. Webhook names are sanitized (Discord rejects "discord"/"clyde").
   - A message edited while it was being prepared is left alone (`stillCurrent`).
   - The repost is sent **before** the original is deleted; if the delete fails, the repost is taken back. The temporary webhook is always deleted (the 15-per-channel cap can't leak).
+- **Tweet routing** (`tweetRoutes.ts`): when a `RAMBLE_USER_IDS` member (side accounts included) links a tweet whose author handle is in `RAMBLE_TWEET_HANDLES` (twitter.com, x.com or a fixer domain; case-insensitive), the repost goes to `RAMBLE_CHANNEL_ID` instead, and the original is deleted where it was posted. It moves even a link that needs no fixing (already a fixer link) or that no fixer can fix (kept raw). The whole message moves (other links, attachments, the reply line). An unusable destination (unknown, another server, no Manage Webhooks) falls back to the in-place repost with a WARN; a link posted in the ramble channel itself is handled as usual. Independent of the ramble judge: it only reuses its who and where.
 - **Channels**: text, announcement and voice-channel chat own the webhook. Threads and forum posts post through the parent's webhook with `threadId`. Archived/locked threads and DMs are skipped.
 - **Fixer-health alerts** (`fixerHealth.ts`, `fixerAlerts.ts`, `linkFixAlerts` event): a platform is **down** once every fixer is in cooldown, so a one-off blip on the bot's host never alerts, and **up** on the next success.
   - One report-channel post per change. Down alerts are limited per platform to one per `LINK_FIX_ALERT_MIN_INTERVAL_MS`, deferred to the window's end and posted only if still down. Recoveries only close an announced outage.
@@ -895,6 +896,7 @@ Parsed in `src/config.ts` (booleans accept `1/0`, `true/false`, `yes/no`, `on/of
 | `RAMBLE_WINDOW_SECONDS` | 300 | window for the run |
 | `RAMBLE_COOLDOWN_MINUTES` | 120 | per member, persisted |
 | `RAMBLE_THRESHOLD` | 0.75 | judge confidence needed to nudge |
+| `RAMBLE_TWEET_HANDLES` | empty | csv of Twitter/X handles (`@` optional, any case): a `RAMBLE_USER_IDS` member's link to their tweet is reposted into `RAMBLE_CHANNEL_ID` (see Link fixing); empty ⇒ off |
 
 **Auto-react**
 

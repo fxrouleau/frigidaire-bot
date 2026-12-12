@@ -238,6 +238,11 @@ export type RepostOptions = {
    * message edited meanwhile is left alone rather than reposted as its pre-edit text and deleted.
    */
   stillCurrent?: () => boolean;
+  /**
+   * Post the repost here instead of in the message's own channel (RAMBLE_TWEET_HANDLES). The original is still
+   * deleted from where it was posted. The caller checks the destination can take a webhook post.
+   */
+  destination?: WebhookTarget;
 };
 
 export type RepostOutcome =
@@ -278,7 +283,7 @@ export async function repostMessage(
   newContent: string,
   options: RepostOptions = {},
 ): Promise<RepostOutcome> {
-  const target = webhookTargetOf(message.channel);
+  const target = options.destination ?? webhookTargetOf(message.channel);
   const blocker = repostBlocker(message, options.maxAttachmentBytes);
   if (!target || blocker) return { status: 'skipped', reason: blocker ?? "its channel can't host a webhook repost" };
 
@@ -319,7 +324,7 @@ export async function repostMessage(
     const repost = await webhook.send(payload);
     recordRelay({
       messageId: repost.id,
-      channelId: message.channel.id,
+      channelId: options.destination ? (target.threadId ?? target.channel.id) : message.channel.id,
       authorId: message.author.id,
       authorName: identity.name,
       kind: 'link_fix',
