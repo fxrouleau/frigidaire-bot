@@ -117,6 +117,8 @@ export type FakeMessageOptions = {
   sendImpl?: (content: unknown) => Promise<unknown>;
   // Make the fake webhook's send() reject (exercises repost error paths).
   webhookSendImpl?: (content: unknown) => Promise<unknown>;
+  // Channels message.client can see (channels.cache / channels.fetch), by id; fetch rejects for others.
+  clientChannels?: Record<string, unknown>;
   // Make message.delete() reject (the author deleted it first, missing Manage Messages, ...).
   deleteImpl?: () => Promise<unknown>;
 };
@@ -382,6 +384,14 @@ export function createFakeMessage(opts: FakeMessageOptions = {}): FakeMessage {
     poll: opts.hasPoll ? { question: { text: 'poll?' } } : null,
     client: {
       user: { id: botUserId, displayName: botDisplayName },
+      channels: {
+        cache: new Collection<string, unknown>(Object.entries(opts.clientChannels ?? {})),
+        fetch: async (id: string) => {
+          const found = opts.clientChannels?.[id];
+          if (found === undefined) throw new Error(`Unknown channel id "${id}"`);
+          return found;
+        },
+      },
     },
     channel: {
       id: channelId,
