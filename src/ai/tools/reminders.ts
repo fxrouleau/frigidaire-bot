@@ -28,7 +28,7 @@ function isAbsent(value: unknown): boolean {
 }
 
 /** `for` as a list of references: an array, or one string (comma-separated names allowed). */
-function targetRefs(raw: unknown): string[] {
+export function targetRefs(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
   if (typeof raw === 'string') {
     return raw
@@ -41,8 +41,11 @@ function targetRefs(raw: unknown): string[] {
 
 type DueTime = { ok: true; dueAt: Date } | { ok: false; error: string };
 
-/** Exactly one of `at` (Eastern wall-clock) and `in_minutes`; ≥1 minute ahead, ≤1 year out. */
-export function resolveDueTime(at: unknown, inMinutes: unknown, now: Date): DueTime {
+/**
+ * Exactly one of `at` (Eastern wall-clock) and `in_minutes`; ≥1 minute ahead, ≤1 year out. `what` names the
+ * thing being scheduled in the errors.
+ */
+export function resolveDueTime(at: unknown, inMinutes: unknown, now: Date, what = 'Reminders'): DueTime {
   const nowText = `It's currently ${describeEt(now)}.`;
   const hasAt = !isAbsent(at);
   const hasIn = !isAbsent(inMinutes);
@@ -56,7 +59,7 @@ export function resolveDueTime(at: unknown, inMinutes: unknown, now: Date): DueT
     if (typeof minutes !== 'number' || !Number.isFinite(minutes)) {
       return { ok: false, error: `in_minutes must be a number of minutes; got ${JSON.stringify(inMinutes)}.` };
     }
-    if (minutes < 1) return { ok: false, error: 'Reminders must be at least 1 minute out.' };
+    if (minutes < 1) return { ok: false, error: `${what} must be at least 1 minute out.` };
     // Whole seconds: nobody needs sub-second precision and it keeps the stored due time readable. Rounded
     // up, never down: "in 1 minute" asked at hh:mm:ss.234 must not come out 59.8 s away and fail the minimum.
     dueAt = new Date(Math.ceil((now.getTime() + minutes * MINUTE_MS) / 1000) * 1000);
@@ -64,7 +67,7 @@ export function resolveDueTime(at: unknown, inMinutes: unknown, now: Date): DueT
     if (typeof at === 'string' && DATE_ONLY.test(at.trim())) {
       return {
         ok: false,
-        error: `Include a clock time, e.g. "${at.trim()} 09:00" — a date alone would ping them at midnight. ${nowText}`,
+        error: `Include a clock time, e.g. "${at.trim()} 09:00" — a date alone would mean midnight. ${nowText}`,
       };
     }
     const parsed = typeof at === 'string' ? parseReminderTime(at, now) : undefined;
@@ -79,8 +82,8 @@ export function resolveDueTime(at: unknown, inMinutes: unknown, now: Date): DueT
 
   const lead = dueAt.getTime() - now.getTime();
   if (lead < 0) return { ok: false, error: `${describeEt(dueAt)} is in the past. ${nowText}` };
-  if (lead < MIN_LEAD_MS) return { ok: false, error: `Reminders must be at least 1 minute out. ${nowText}` };
-  if (lead > MAX_AHEAD_MS) return { ok: false, error: `Reminders can be at most a year out. ${nowText}` };
+  if (lead < MIN_LEAD_MS) return { ok: false, error: `${what} must be at least 1 minute out. ${nowText}` };
+  if (lead > MAX_AHEAD_MS) return { ok: false, error: `${what} can be at most a year out. ${nowText}` };
   return { ok: true, dueAt };
 }
 
@@ -97,7 +100,7 @@ function formatReminderLine(reminder: Reminder, now: Date): string {
 const setReminderTool: ToolDefinition = {
   name: 'set_reminder',
   description:
-    'Set a reminder the bot posts in this channel later, pinging the people it is for. Use it when someone asks to be reminded (or to remind someone else) of something. Give exactly one of "at" (a clock time) or "in_minutes" (relative: "in 20 min" = 20, "in 2 hours" = 120). Relative requests are more reliable as in_minutes. The result states the resolved Eastern time — tell them when it will go off.',
+    'Set a one-time reminder with a fixed text: the bot posts it in this channel later, pinging the people it is for. Use it when someone asks to be reminded (or to remind someone else) of something once. Anything that repeats, or that you have to do or look up when the time comes, is schedule_task. Give exactly one of "at" (a clock time) or "in_minutes" (relative: "in 20 min" = 20, "in 2 hours" = 120). Relative requests are more reliable as in_minutes. The result states the resolved Eastern time — tell them when it will go off.',
   parameters: {
     type: 'object',
     properties: {
@@ -155,7 +158,8 @@ const setReminderTool: ToolDefinition = {
       targetIds: targets.map((t) => t.userId),
       text,
       dueAt: due.dueAt.getTime(),
-      sourceUrl: jumpLink(ctx.message),
+      // A scheduled task's run has no message of its own to link to.
+      sourceUrl: ctx.task ? ctx.task.sourceUrl : jumpLink(ctx.message),
       sourcePrivate: !isVisibleToEveryone(ctx.message.channel),
       createdAt: now.getTime(),
     });

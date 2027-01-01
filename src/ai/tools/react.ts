@@ -123,6 +123,7 @@ async function react(ctx: ToolHandlerContext, args: Record<string, unknown>): Pr
 
 const reactTool: ToolDefinition = {
   name: 'react',
+  needsMember: true,
   description:
     "Add an emoji reaction to the message you're answering. React when a reaction says it all: thanks, a lol, agreeing, a punchline landing. After reacting you may end your turn with no text at all. Questions and requests always still get a text answer. Accepts a unicode emoji (😂), a server emoji's name (reactions are the natural place for the server's custom emojis), or <:name:id>. At most 3 per turn.",
   parameters: {

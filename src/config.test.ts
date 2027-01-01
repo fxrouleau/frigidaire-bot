@@ -281,6 +281,7 @@ describe('describeEffectiveConfig', () => {
     logging: /(^| )logFile=/,
     server: /(^| )mainChannel=.* linkedAccounts=.* owners=/,
     reminders: /(^| )reminders=/,
+    tasks: /(^| )tasks=/,
     birthdays: /(^| )birthdays=/,
     archive: /(^| )archive=/,
     media: /(^| )media=/,

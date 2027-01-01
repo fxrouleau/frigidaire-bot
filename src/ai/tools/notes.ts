@@ -448,6 +448,7 @@ export function recentCorrectionCount(store: MemoryStore, saidBy: string): numbe
 
 const recordCorrectionTool: ToolDefinition = {
   name: 'record_correction',
+  needsMember: true,
   description: `Record a correction to what you know about someone (or the group) when a person says your notes are wrong or out of date ("I quit Valorant in August", "Dale moved to Laval, not Montreal"). It shows next to your notes right away and is folded into them tonight. Someone correcting themselves is authoritative; a correction about someone else is recorded as that person's claim. Not for jokes or banter. One person can file at most ${MAX_CORRECTIONS_PER_DAY} a day.`,
   parameters: {
     type: 'object',

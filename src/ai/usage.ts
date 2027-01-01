@@ -32,6 +32,7 @@ export type UsageFeature =
   | 'command'
   | 'wrapped'
   | 'birthday'
+  | 'scheduled_task'
   | 'ramble'
   | 'auto_react'
   | 'memory_dream'

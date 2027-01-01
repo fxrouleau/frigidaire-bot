@@ -2,7 +2,7 @@
 // America/New_York, so every time a tool result or a post shows is Eastern wall-clock, stamped "ET".
 import { easternParts, easternWallClockToDate, formatTimestampET, parseEasternDateTime } from '../ai/utils';
 
-const ET_TIMEZONE = 'America/New_York';
+export const ET_TIMEZONE = 'America/New_York';
 
 const WEEKDAY_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: ET_TIMEZONE, weekday: 'short' });
 const CLOCK_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: ET_TIMEZONE, hour: 'numeric', minute: '2-digit' });

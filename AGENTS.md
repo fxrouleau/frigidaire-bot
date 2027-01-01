@@ -10,7 +10,7 @@ A Discord bot built in **TypeScript** that lives in one private friend server as
 4. **Link reader** — tweets, TikToks/Reels, YouTube, Reddit, Bluesky, GIFs and articles are read through an SSRF-guarded fetch. The model gets a preview automatically and can open the full content with `read_link`.
 5. **Link fixing** — Twitter/X, Instagram, TikTok, Reddit and Bluesky links are rewritten to probed embed fixers and reposted faithfully as the author (attachments, spoilers, threads, reply line, tweet translation). Fixer outages are reported.
 6. **Message archive** — every member message goes into `archive.db`, with years of history backfilled. It feeds the `search_messages` / `get_message_context` tools, the reaction profile and the yearly **Wrapped** post.
-7. **Scheduling** — reminders, native polls and birthdays (announced in character; **shadow** mode by default: the announcement only goes to the report channel, with a **Post it** button the owner can click to post it for real), all in Eastern time.
+7. **Scheduling** — reminders, scheduled tasks (the bot does something later on its own: once, after a delay or on a repeating cron pattern), native polls and birthdays (announced in character; **shadow** mode by default: the announcement only goes to the report channel, with a **Post it** button the owner can click to post it for real), all in Eastern time.
 8. **Spontaneous reactions** — auto-react learns how the group reacts and, rarely, adds one emoji to a standout post. It ships in **shadow** mode: it only reports what it would do, with a **React** button the owner can click to add it after all. Emoji captions are re-grounded in real usage.
 9. **Ramble redirect** — a configured member's rambles get an in-character nudge toward their own channel.
 10. **Code sandbox** — `run_code` runs Python/bash/node in a secret-free sidecar container (math, charts, data): up to 15 minutes, 2 GB, a 20 GB workspace.
@@ -37,6 +37,7 @@ A Discord bot built in **TypeScript** that lives in one private friend server as
 - **Package manager**: Yarn 4.18 via Corepack, node-modules linker (`.yarnrc.yml` keeps install scripts on: better-sqlite3 needs them)
 - **Discord**: discord.js 14 (intents Guilds, GuildMessages, MessageContent, GuildEmojisAndStickers, GuildMessageReactions; partials Message, Channel, Reaction, User)
 - **AI**: OpenRouter through the `openai` 7 SDK (chat completions, embeddings, `/audio/transcriptions`) and its `/api/alpha/decisions` endpoint (TypeSafe "System One" decision models: the gate and the deleted-message judge)
+- **Scheduling**: `croner` 10 (cron patterns in Eastern time; no dependencies), used only through `src/scheduling/cron.ts`
 - **Storage**: `better-sqlite3` 13, four files in `./data`: `memory.db`, `conversations.db`, `bot.db`, `archive.db` (see [Storage](#storage))
 - **Media**: `sharp` (images); `ffmpeg`/`ffprobe` in the prod image (keyframes, MP3 transcodes)
 - **Sandbox sidecar**: its own image (`sandbox/`): Python 3.14 + Node 26 behind a stdlib-only HTTP server; the compose service is capped at 2 GB / 1 CPU, runs at 15 minutes, the workspace at 20 GB
@@ -80,7 +81,7 @@ src/
 │   ├── messageJudge.ts        # "Was this deleted message edgy?": decision model, chat-model fallback
 │   ├── tools.ts               # Tool registry + the memory, summary, image and emoji tools
 │   ├── tools/                 # One file per feature's tools: birthdays, costs, featureRequest, linkReader, messageSearch, notes, react,
-│   │                          #   reminders, sandbox, video; summary.ts (THE summary pipeline); localImageGenerator.ts
+│   │                          #   reminders, sandbox, tasks, video; summary.ts (THE summary pipeline); localImageGenerator.ts
 │   ├── emojiPolicy.ts         # applyEmojiPolicy() — deterministic guardrail on custom-emoji use in replies
 │   ├── emojiSync.ts emojiCaptioner.ts  # Reconcile guild emojis to the DB; caption them (visual + usage halves) with a vision model
 │   ├── promptSections.ts      # Shared SERVER PEOPLE / emoji glossary lines, custom-emoji parsing, CDN URLs
@@ -112,8 +113,9 @@ src/
 │                              #   usage-grounded emoji captions: emojiUsage.ts, usageCaptions.ts
 ├── archive/                   # archiveStore.ts (archive.db + FTS5), ingest.ts, backfill.ts, reactions.ts, search.ts, stats.ts,
 │                              #   wrapped.ts, index.ts (the public surface other features use)
-├── scheduling/                # scheduler.ts (one 30 s tick), reminderStore.ts + reminderDelivery.ts, birthdayStore.ts +
-│                              #   birthdayAnnouncer.ts, polls.ts, time.ts (Eastern rendering), discord.ts
+├── scheduling/                # scheduler.ts (one 30 s tick), reminderStore.ts + reminderDelivery.ts, taskStore.ts + taskRunner.ts +
+│                              #   taskMessage.ts + cron.ts (scheduled tasks), birthdayStore.ts + birthdayAnnouncer.ts, polls.ts,
+│                              #   time.ts (Eastern rendering), discord.ts
 ├── approvals/                 # Shadow lines' Confirm buttons: approvalStore.ts (bot.db offers), offer.ts (post with a button,
 │                              #   expiry), handler.ts (the owner's click)
 ├── commands/                  # Context menus: index.ts (registry, dispatch, repeat guard), one file per command, respond.ts,
@@ -498,9 +500,9 @@ The bot's only summary pipeline. `summarizeChannelResult()` does the history fet
 - **WHO'S WHO**: up to 25 people (everyone who talked, then everyone referenced). The 8 most prominent get background: the first lines of their profile (without Earlier), or ≤4 durable memories (fact/preference/personality) before they have notes, fenced as background never to be stated unless the chat says it. The result ends with `People in this stretch: …; mentioned without talking: …`.
 - "Summarize from here" passes `messageRole: 'target'` (the target message is included) and `audience: 'group'` (the text is posted as-is: casual, short, no headings or @-mentions).
 
-### Scheduling: reminders, polls, birthdays (`src/scheduling/`, `src/ai/tools/reminders.ts`, `birthdays.ts`)
+### Scheduling: reminders, tasks, polls, birthdays (`src/scheduling/`, `src/ai/tools/reminders.ts`, `tasks.ts`, `birthdays.ts`)
 
-Everyone lives in America/New_York, so every time a tool takes or shows is Eastern wall-clock. One unref'd 30 s scheduler tick (started by `schedulerStart`) drives reminder delivery and the birthday announcement, each with its own in-flight guard.
+Everyone lives in America/New_York, so every time a tool takes or shows is Eastern wall-clock. One unref'd 30 s scheduler tick (started by `schedulerStart`) drives reminder delivery, scheduled tasks and the birthday announcement, each with its own in-flight guard (tasks are claimed one by one, at most 3 turns under way, so a long one doesn't hold up the others).
 - **`set_reminder({text, at?, in_minutes?, for?})`**:
   - `at` is `YYYY-MM-DD HH:MM` ET, or a bare `HH:MM` meaning the next time the clock shows it; a date without a time is refused (it would ping at midnight). Exactly one of `at`/`in_minutes` (rounded up to whole seconds); 1 min to 366 days out.
   - `for`: up to 10 people through the resolver (fuzzy), "me" by default.
@@ -511,6 +513,17 @@ Everyone lives in America/New_York, so every time a tool takes or shows is Easte
   - **No double posts**: a due row is claimed (pending → sending) with a conditional UPDATE before posting, and each send carries `nonce: reminder-<id>` + `enforceNonce`. A claim stale for 5 min is released and re-sent under the same nonce.
   - Late notes: `(late — I was offline)` for reminders missed while down, `(late)` after retries. Retries at 1/5/15/60 min, then `failed`.
   - If the channel is gone or unpostable, the reminder goes to `MAIN_CHANNEL_ID` with a note. A reminder set somewhere private (not visible to @everyone, `source_private`) keeps its pings and link there but withholds its text.
+- **Scheduled tasks** (`schedule_task({instructions, cron? | at? | in_minutes?, until?, ping?})`, `list_tasks`, `cancel_task`): a reminder posts a fixed text, a task is a whole chat turn the bot runs later with its tools, posting the result in the channel it was asked in.
+  - **When**: exactly one of `cron` (five fields, Eastern, `MON#1` and `L` work; runs at least 15 min apart, `MIN_REPEAT_MINUTES`), `at` and `in_minutes` (the reminder rules). `until` ends a repeating one; a bare date counts to the end of that day. The result lists the next runs, so the model can check its own pattern.
+  - **Who**: it runs as the member who asked (`requester_id`): searches use their access at run time, and it is cancelled once they leave the server. At most 10 waiting per member (`MAX_OPEN_TASKS`). The requester, anyone it pings or the bot owner can cancel it.
+  - **The turn** (`AgentOrchestrator.runTask`): queued like any turn in the channel, in the channel's window, tagged `scheduled_task` in the ledger. The code around a turn needs a message, so `taskMessage.ts` builds a stand-in: the requester as author, a snowflake for now, `reply()` = a plain post. Code that reads a new field of the turn's message must add it there. The model gets `SCHEDULED_TASK_NOTE` and the task's prompt (`renderTaskPrompt`) in place of a member's message. Nobody's follow-ups are folded in, and there is no typing indicator.
+  - **Not offered** in a task's turn: tools marked `needsMember` (`react`, `change_setting`, `request_feature`, `remember_fact`, `forget_memory`, `record_correction`, `set_member_info`). They act on a member's own words, and nobody said any. Mark a new tool like that too.
+  - **The post**: the `ping` people first (every linked account), the answer, then `-# ⏰ scheduled by <name> · task #<id> · next <time>`.
+  - **Nothing to post**: the model answers `[silent]` ("only if the servers are back" and they aren't). Nothing is posted and the run isn't kept in the window, where it would teach the model to answer people that way.
+  - **Runs scheduling runs**: a run may schedule a one-time follow-up ("not yet, I'll look again in an hour"), at most 24 in a row (`chain`, `MAX_CHAIN`), never a repeating task. A repeating check whose job is done cancels itself.
+  - **Failures**: never an error line in chat. A run that failed before any tool ran or anything was sent is retried after 1/5/15/60 min (a repeating one only while that is before its next time); past that, a one-off says in its channel that it choked and a repeating one moves on, given up on after 5 failed runs in a row (also a report-channel line).
+  - **Downtime**: a run a restart cut off is run again. A one-off missed while down still runs, and the prompt says how late it is. A repeating one only makes up a run missed by less than 2 h.
+  - A task's post starts no gate exchange, like a reminder. `TASKS_ENABLED=false` (a live setting) stops new tasks and due runs; what is stored stays.
 - **`create_poll({question, answers, duration_hours?, allow_multiselect?})`**: a native poll, validated against Discord's limits first (question ≤300, 1–10 unique answers ≤55, 1–768 h, default 24). It needs the Create Polls permission.
 - **Birthdays** (bot.db `birthdays`): `set_birthday` (`MM-DD` or `YYYY-MM-DD`), `list_birthdays` (by next occurrence, with the age they'll turn) and `forget_birthday`.
   - The announcement starts once ET reaches `BIRTHDAY_ANNOUNCE_HOUR`, for birthdays that are **today** (Feb 29 → Feb 28 in common years), so a bot down all afternoon announces late the same day, never the next. It goes to `BIRTHDAY_CHANNEL_ID` (default main).
@@ -764,6 +777,7 @@ Rollback is reverting the variable.
 | `relayed_messages` | the relay registry: message_id, channel, real author id/name, kind (`link_fix`/`regret`), original_id |
 | `usage_ledger` | (Eastern day, feature, model) → requests, tokens, cost_usd, unpriced_requests |
 | `reminders` | reminders with status/attempts/claim columns, `source_private` |
+| `scheduled_tasks` | scheduled tasks: instructions, `cron`/`until_at`, `next_run_at`, status/attempts/claim columns, `failed_runs`, `chain` |
 | `birthdays`, `birthday_seed_applied` | birthdays with `last_announced_year` and `last_shadow_year`; users the seed was applied to |
 | `transcripts`, `video_descriptions`, `video_answers`, `transcript_replies` | media caches; the bot's transcript reply ids (90 days) |
 | `ramble_nudges` | per-member nudge cooldown (main id) |
@@ -1010,11 +1024,12 @@ Parsed in `src/config.ts` (booleans accept `1/0`, `true/false`, `yes/no`, `on/of
 | `WRAPPED_CHANNEL_ID` | `REPORT_CHANNEL_ID` | where Wrapped goes; both unset ⇒ off |
 | `WRAPPED_LLM_INTRO` | true | one roast-y intro line from `CHAT_MODEL` |
 
-**Reminders and birthdays**
+**Reminders, scheduled tasks and birthdays**
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `REMINDERS_MAX_PER_USER` | 25 | pending reminders per requester (1..1000) |
+| `TASKS_ENABLED` | true | false ⇒ no new scheduled tasks and nothing due runs (stored ones stay) |
 | `BIRTHDAY_CHANNEL_ID` | main | announcements; both unset ⇒ off (tools still work) |
 | `BIRTHDAY_ANNOUNCE_ENABLED` | true | kill switch for the announcement only (false ⇒ off whatever the mode) |
 | `BIRTHDAY_ANNOUNCE_MODE` | `shadow` | `off` \| `shadow` (report channel only, with a Post it button) \| `on` |
@@ -1092,7 +1107,7 @@ Sidecar-only (the `sandbox` service's own environment, read by `server.py`): `SA
   - `fakeEmbeddings.ts`: deterministic bag-of-words embeddings; `failWith` simulates outages.
   - `openRouterFetch.ts`: replay/record OpenAI-SDK clients backed by JSON fixtures (`loadFixture()`). `capturingClient.ts` is the capturing client: scripted replies (or fixtures through `fixtureReply()`), every request's body and headers (the feature tag) recorded.
   - `fakeMedia.ts`: scripted/missing ffmpeg, file fetches, `createFileSafeFetch()` (the real guarded fetch over an in-memory transport), `createFakeCatalog()` with ZDR endpoint coverage. Synthetic samples live in `fixtures/media/`.
-  - `fakeSafeFetch.ts` (link-reader routes, `htmlPage()`), `fakeArchive.ts` (archive rows, archivable messages, snowflakes), `fakeScheduling.ts` (postable channels, Discord error codes), `fakeInteraction.ts` (context-menu, button, select-menu and modal-submit interactions that refuse what Discord refuses: nothing after `showModal`, `update` only on components or modals opened from a message; `createFakeCommandDeps({owners, notes, proposeEdit, report, now})`), `fakeGitHub.ts` (in-memory GitHub endpoints with scripted failures).
+  - `fakeSafeFetch.ts` (link-reader routes, `htmlPage()`), `fakeArchive.ts` (archive rows, archivable messages, snowflakes), `fakeScheduling.ts` (postable channels, a channel a task's turn can run in, Discord error codes), `fakeInteraction.ts` (context-menu, button, select-menu and modal-submit interactions that refuse what Discord refuses: nothing after `showModal`, `update` only on components or modals opened from a message; `createFakeCommandDeps({owners, notes, proposeEdit, report, now})`), `fakeGitHub.ts` (in-memory GitHub endpoints with scripted failures).
   - `replayCli.ts` backs `yarn replay`; `recorder.ts` is the call-recorder util.
 - Link fixers are tested with an injected `FixerDeps` (fake fetch + clock). The message judge takes a fake decisions fetch and a replay chat client. The deleted-message reposter, the auto-reactor, the gate, the scheduler and the command handlers take every dependency through their constructors or options.
 - Memory v2: the dream, the group pass, owner edits and the bootstrap run against `capturingClient.ts` (scripted answers with `usage.cost`), in-memory stores, injected clocks and passage loaders; the viewer's edit flow is tested through the real `proposeEdit` too. `personalityLearner.capture.test.ts` runs capture end to end over a Discord-semantics channel log; `src/ai/capture/*.test.ts` cover paging, splitting, citations and knowledge; `DreamScheduler` takes run/report/state/prune/lease/clock; `capturingClient`'s `onRequest` hook stages a write "while the model is thinking".
@@ -1141,10 +1156,10 @@ Both image workflows build the `ci` Docker stage (GHA layer cache), which runs `
 ## Notes for agents
 
 - There is no `CLAUDE.md`; this file is the project instruction file (the harness and the Claude feature-request workflow read `AGENTS.md`).
-- **Done in this batch** (don't redo): usage-grounded emoji captions (what emoji means what), the people resolver + linked accounts, replying without a mention, the message archive, reminders/polls/birthdays, media, the link reader, the sandbox, context-menu commands, feature requests → GitHub, the usage ledger, the file log, the persona and gate evals, and the **memory rework (memory v2)**: journal evidence and recurrence, per-person notes, group notes and circles, capture at conversation end, the nightly dream with the weekly group refresh, corrections, the notes viewer with the owner's edit and undo, the bootstrap (export, playbook, startup import, built-in run), and the lifecycle of shared notes: occasions, the circles' decay by shared activity with provisional revivals and yearly cadence, the nightly lifecycle pass (history rewrites, archiving as traces), `memory archive` and `memory seed-activity`. [docs/memory.md](docs/memory.md) is its design and code map; keep it in step with the code.
+- **Done in this batch** (don't redo): usage-grounded emoji captions (what emoji means what), the people resolver + linked accounts, replying without a mention, the message archive, reminders/polls/birthdays, scheduled tasks, media, the link reader, the sandbox, context-menu commands, feature requests → GitHub, the usage ledger, the file log, the persona and gate evals, and the **memory rework (memory v2)**: journal evidence and recurrence, per-person notes, group notes and circles, capture at conversation end, the nightly dream with the weekly group refresh, corrections, the notes viewer with the owner's edit and undo, the bootstrap (export, playbook, startup import, built-in run), and the lifecycle of shared notes: occasions, the circles' decay by shared activity with provisional revivals and yearly cadence, the nightly lifecycle pass (history rewrites, archiving as traces), `memory archive` and `memory seed-activity`. [docs/memory.md](docs/memory.md) is its design and code map; keep it in step with the code.
 - **Memory v2, deliberately not done** (docs/memory.md "Not yet"): threads and announcement channels aren't captured (text channels only, as before); journal rows have no confidence field (the dream picks passages by heuristic); drafted edits live in memory (a restart drops one awaiting Confirm); an outage at the dream hour costs that night (nothing is lost; the next night catches up); the import has no override for a manifest from another database; token counts are estimates; the notes tree has no occasions and can't mark a circle archived; a failing lifecycle step is retried every night (after the untried ones); the yearly rhythm isn't used in chat yet; a dream never revives an archived occasion.
 - **Deliberately deferred** (future tasks, not incremental work):
-  - A backlog of scheduled events: recurring reminders, DM reminders, scheduled events beyond reminders and birthdays.
+  - DM reminders, and scheduled tasks that post in another channel than the one they were asked in.
   - Thread history backfill in the archive.
   - An offline eval set for the ramble judge (hold out real rambles as positives).
   - Unifying the helpers that remain duplicated per module (small truncate/one-line helpers; a few test files still build a local capturing client instead of using `capturingClient.ts`).
