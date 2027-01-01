@@ -663,6 +663,14 @@ export const config = {
     },
   },
 
+  /** Scheduled tasks: chat turns the bot runs on its own later (src/scheduling/taskRunner.ts). */
+  tasks: {
+    /** Kill switch: false ⇒ nothing new is scheduled and nothing due runs (what is stored stays). */
+    get enabled(): boolean {
+      return envBool('TASKS_ENABLED', true);
+    },
+  },
+
   /** Birthday announcements (src/scheduling/, src/ai/tools/birthdays.ts). */
   birthdays: {
     /** Where birthday announcements go; defaults to MAIN_CHANNEL_ID. Unset (both) ⇒ announcements off. */
@@ -1193,6 +1201,7 @@ export function describeEffectiveConfig(): string {
       ...(deleteRepost.mode === 'edgy' ? [`judge:${models.messageJudge}`, `vision:${models.messageJudgeVision}`] : []),
     ]),
     `reminders=max:${config.reminders.maxPerUser}/user`,
+    `tasks=${onOff(config.tasks.enabled)}`,
     `birthdays=announce:${birthdayAnnounce},seed:${birthdays.seed.length}`,
     feature('archive', archive.enabled, [
       `backfill:${archive.backfillEnabled ? archive.backfillChannels.length : 'off'}`,

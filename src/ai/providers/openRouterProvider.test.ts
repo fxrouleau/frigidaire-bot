@@ -337,7 +337,7 @@ describe('OpenRouterProvider request building', () => {
     expect(response.servedBy).toBe('deepseek/deepseek-v3.2:nitro');
   });
 
-  it('tags the chat request with the chat feature header', async () => {
+  it('tags the chat request with its feature header', async () => {
     const headers: Array<string | null> = [];
     const fixture = loadFixture('text-response');
     const client = new OpenAI({
@@ -354,7 +354,8 @@ describe('OpenRouterProvider request building', () => {
     });
     const provider = new OpenRouterProvider({ client, model: 'test-model', fallbackModels: [] });
     await provider.chat({ messages: [userText('hi')], tools: [] });
-    expect(headers).toEqual(['chat']);
+    await provider.chat({ messages: [userText('hi')], tools: [], feature: 'scheduled_task' });
+    expect(headers).toEqual(['chat', 'scheduled_task']);
   });
 
   it('rejects on an HTTP 500 and serializeError captures the status', async () => {

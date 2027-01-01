@@ -324,6 +324,7 @@ function describeGitHubError(error: GitHubApiError, lead: string, action: string
 export function createFeatureRequestTool(deps: FeatureRequestToolDeps = {}): ToolDefinition {
   return {
     name: 'request_feature',
+    needsMember: true,
     description: DESCRIPTION,
     parameters: PARAMETERS,
     isEnabled: () => config.featureRequests.enabled,

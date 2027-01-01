@@ -31,6 +31,7 @@ import { reminderTools } from './tools/reminders';
 import { sandboxTools } from './tools/sandbox';
 import { settingsTools } from './tools/settings';
 import { runSummaryTool } from './tools/summary';
+import { taskTools } from './tools/tasks';
 import { videoTools } from './tools/video';
 import type { ToolDefinition, ToolHandlerContext } from './types';
 
@@ -128,6 +129,7 @@ const summarizeTool: ToolDefinition = {
 
 const setMemberInfoTool: ToolDefinition = {
   name: 'set_member_info',
+  needsMember: true,
   description:
     'Record a member\'s real name or a nickname the group uses for them, when someone tells you ("fridge, Wheelie\'s real name is Dorian", "we call Dorian D"). This is how you recognize people by every name they go by. Display names and Discord handles update on their own: never use this for those, for jokes, or for one-off insults.',
   parameters: {
@@ -233,6 +235,7 @@ const imageTool: ToolDefinition = {
 
 const rememberFactTool: ToolDefinition = {
   name: 'remember_fact',
+  needsMember: true,
   description:
     'Save something to long-term memory. Categories: "fact" (names, jobs, locations), "preference" (likes/dislikes), "personality" (communication style), "event" (something that happened — expires automatically after ~2 weeks; use "fact" for anything that should be remembered permanently), "vibe" (server culture, in-jokes).',
   parameters: {
@@ -349,6 +352,7 @@ const recallMemoriesTool: ToolDefinition = {
 
 const forgetMemoryTool: ToolDefinition = {
   name: 'forget_memory',
+  needsMember: true,
   description:
     "Remove a memory that's been superseded by a correction, is now wrong, or that someone explicitly asked you to forget. Call recall_memories first to get its id. Don't forget memories over jokes or banter.",
   parameters: {
@@ -464,6 +468,7 @@ export const toolDefinitions: ToolDefinition[] = [
   getEmojiTool,
   ...reactTools,
   ...reminderTools,
+  ...taskTools,
   ...birthdayTools,
   ...messageSearchTools,
   ...linkReaderTools,

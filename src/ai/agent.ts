@@ -56,6 +56,8 @@ import type {
   ProviderChatResponse,
   ProviderToolCall,
   ProviderToolDefinition,
+  TaskOutcome,
+  TaskTurn,
   ToolDefinition,
   TurnEffects,
   TurnFile,
@@ -319,6 +321,8 @@ export type HandleMentionOptions = {
    * context note says so, so the model doesn't talk as if it had been mentioned.
    */
   unprompted?: boolean;
+  /** A scheduled task runs this turn (see runTask): `message` stands in for one nobody wrote. */
+  task?: TaskTurn & { done: (outcome: TaskOutcome) => void };
 };
 
 /** What a running turn answers. Follow-ups folded into it (foldFollowUps) move it along. */
@@ -329,6 +333,8 @@ type TurnContext = {
   unprompted: boolean;
   steering: SteerableTurn<HandleMentionOptions>;
   startedAt: number;
+  /** The scheduled task running the turn, when one is. */
+  task?: TaskTurn;
 };
 
 /** A channel's turns: the one running, and the ones waiting for it. */
@@ -390,6 +396,23 @@ export const FOLLOW_UP_NOTE =
 // Added to the dynamic context of a turn the gate routed (see HandleMentionOptions.unprompted).
 export const UNPROMPTED_NOTE =
   "Nobody pinged you this time: the last message doesn't @-mention you or reply to you. You're chiming in on your own because it was clearly meant for you (you were named, or you're mid-conversation with them). Don't say they pinged, tagged or mentioned you; just answer like you were part of the conversation.";
+
+// What a task run answers when it has nothing to post. A word instead of an empty answer: models hardly ever
+// come back empty on purpose, and an empty answer is what a broken call looks like.
+const SILENT_ANSWER = '[silent]';
+
+// Added to the dynamic context of a turn a scheduled task runs (see HandleMentionOptions.task).
+export const SCHEDULED_TASK_NOTE = `Nobody is talking to you right now: something you scheduled has come due (the last message below), and you're doing it now.
+- Carry out its instructions, then write the message to post in this channel. It stands on its own, it isn't a reply: don't talk as if someone had just asked.
+- Whoever it is for gets pinged automatically, and a small line under it says it was scheduled: leave both out.
+- Things may have changed since it was scheduled. Look up anything that could have (search, open the link, read the chat above) instead of assuming.
+- When its instructions only call for a post under some condition and that isn't met, answer with exactly ${SILENT_ANSWER} and nothing gets posted.
+- A repeating task that has done its job: stop it with cancel_task. Something to check again later: schedule_task.`;
+
+/** Whether a task run's answer says there is nothing to post. */
+function isSilentAnswer(text: string): boolean {
+  return text.toLowerCase().includes(SILENT_ANSWER);
+}
 
 export type AgentOrchestratorOptions = {
   resolveProvider?: () => AiProvider;
@@ -469,7 +492,8 @@ export class AgentOrchestrator {
       const request: TurnRequest<HandleMentionOptions> = {
         message,
         opts,
-        person: steeringPerson(message),
+        // A task's turn answers nobody: what people say meanwhile waits for a turn of its own.
+        person: opts.task ? undefined : steeringPerson(message),
         resolve,
         reject,
       };
@@ -480,6 +504,25 @@ export class AgentOrchestrator {
       queue.waiting.push(request);
       if (!queue.running) void this.drain(channelId, queue);
     });
+  }
+
+  /**
+   * Runs a scheduled task's turn in its channel, behind whatever the bot is answering there, and posts what
+   * comes out. `message` stands in for the one nobody wrote (src/scheduling/taskMessage.ts). Never rejects, and
+   * never posts an error line: what to do about a failed run is the scheduler's call.
+   */
+  async runTask(message: Message, task: TaskTurn): Promise<TaskOutcome> {
+    let outcome: TaskOutcome | undefined;
+    // The first outcome counts: once the post is out, a problem storing the window doesn't make it a failure.
+    const done = (result: TaskOutcome) => {
+      outcome ??= result;
+    };
+    try {
+      await this.handleMention(message, { task: { ...task, done } });
+    } catch (error) {
+      done({ status: 'failed', error: error instanceof Error ? error.message : String(error), retryable: false });
+    }
+    return outcome ?? { status: 'failed', error: 'the turn ended without an outcome', retryable: false };
   }
 
   /** Runs a channel's turns one after the other until none are waiting. */
@@ -519,13 +562,19 @@ export class AgentOrchestrator {
       );
       return;
     }
-    const stopTyping = this.startTypingLoop(message);
+    const { task } = opts;
+    // A task may well end up posting nothing, and nobody is waiting for it.
+    const stopTyping = task ? () => {} : this.startTypingLoop(message);
     let provider: AiProvider | undefined;
     let workingEntries: ConversationEntry[] = [];
+    // Where this turn's own output starts in workingEntries, and whether anything was sent: what a failed task
+    // run already did.
+    let turnStart = Number.POSITIVE_INFINITY;
+    let sending = false;
     const turn = createTurnEffects();
     // What the turn answers: its own message until follow-ups are folded in (the newest is then the one the
     // reply goes to), and whether anyone asked (an explicit follow-up makes an unprompted turn a prompted one).
-    const ctx: TurnContext = { message, unprompted: opts.unprompted === true, steering, startedAt: Date.now() };
+    const ctx: TurnContext = { message, unprompted: opts.unprompted === true, steering, startedAt: Date.now(), task };
 
     try {
       provider = this.resolveProvider();
@@ -552,10 +601,12 @@ export class AgentOrchestrator {
       }
 
       const replyContext = await this.buildReplyContext(message, [...state.entries, ...intervening]);
-      const userEntry = await this.buildUserEntry(message, 'current', {
-        attribution: attributeMessage(message),
-        replyHeader: replyContext.header,
-      });
+      const userEntry: ConversationEntry = task
+        ? { kind: 'message', role: 'user', content: [{ type: 'text', text: task.prompt }] }
+        : await this.buildUserEntry(message, 'current', {
+            attribution: attributeMessage(message),
+            replyHeader: replyContext.header,
+          });
 
       // Per-turn context refresh: the current time, the channel, and memory retrieval (speaker bucket +
       // contextual search + mentioned-subject pulls) are rebuilt once per mention, before chat() and
@@ -596,11 +647,20 @@ export class AgentOrchestrator {
         }
       }
 
+      turnStart = workingEntries.length;
       const served = new Set<string>();
       const finalResponse = await this.runToolLoop(provider, workingEntries, ctx, channelId, turn, served);
       // The answer is final: a later follow-up waits for a turn of its own, which will see this reply.
       if (steering.close().some((request) => !request.opts.unprompted)) ctx.unprompted = false;
-      const reply = this.applyReplyPolicy(finalResponse.text, ctx.message, workingEntries, provider.defaultModel, {
+      // A run with nothing to post leaves no trace: kept in the window, its answer would teach the model to
+      // give it to people.
+      if (task && isSilentAnswer(finalResponse.text ?? '')) {
+        logger.info(`Scheduled task #${task.id} had nothing to post in #${channelId}.`);
+        task.done({ status: 'silent' });
+        return;
+      }
+      if (task && !finalResponse.text && turn.files.length === 0) throw new Error('the model came back empty');
+      const answer = this.applyReplyPolicy(finalResponse.text, ctx.message, workingEntries, provider.defaultModel, {
         reactions: turn.reactions.length,
         servedBy: served,
         steered: steering.steered,
@@ -609,7 +669,10 @@ export class AgentOrchestrator {
       });
 
       stopTyping();
+      sending = true;
+      const reply = task ? task.render(answer ?? '') : answer;
       const sentIds = await this.sendReply(reply, ctx.message, turn, { unprompted: ctx.unprompted });
+      task?.done({ status: 'posted' });
       const replyEntry = finalResponse.outputEntries.find(
         (e): e is Extract<ConversationEntry, { kind: 'message' }> => e.kind === 'message' && e.role === 'assistant',
       );
@@ -647,6 +710,15 @@ export class AgentOrchestrator {
         logger.info(`Error capture written to ${capturePath}`);
       }
       stopTyping();
+      if (task) {
+        const ranTools = workingEntries.slice(turnStart).some((entry) => entry.kind === 'tool_result');
+        task.done({
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+          retryable: !sending && !ranTools,
+        });
+        return;
+      }
       // Like an empty answer: nobody pinged on an unprompted turn, so a failure isn't announced either
       // (an outage would otherwise have the bot butt in with "hit me again" on every routed follow-up).
       if (ctx.unprompted) {
@@ -766,7 +838,10 @@ export class AgentOrchestrator {
     turn: TurnEffects,
     served: Set<string>,
   ): Promise<ProviderChatResponse> {
-    const providerTools = provider.supportedTools;
+    const task = ctx.task;
+    const providerTools = task
+      ? provider.supportedTools.filter((offered) => !this.tools.find((tool) => tool.name === offered.name)?.needsMember)
+      : provider.supportedTools;
     const hostHandled = (calls: ProviderToolCall[]) =>
       calls.filter((call) => providerTools.find((tool) => tool.name === call.name)?.hostHandled ?? false);
     const chat = async (toolChoice: 'auto' | 'none'): Promise<ProviderChatResponse> => {
@@ -776,7 +851,13 @@ export class AgentOrchestrator {
         const signal = ctx.steering.callStarted();
         let response: ProviderChatResponse | undefined;
         try {
-          response = await provider.chat({ messages: workingEntries, tools: providerTools, toolChoice, signal });
+          response = await provider.chat({
+            messages: workingEntries,
+            tools: providerTools,
+            toolChoice,
+            signal,
+            ...(task ? { feature: 'scheduled_task' as const } : {}),
+          });
         } catch (error) {
           if (!signal.aborted) throw error;
         } finally {
@@ -815,7 +896,7 @@ export class AgentOrchestrator {
       }
 
       invocations += calls.length;
-      workingEntries.push(...(await this.executeToolCalls(calls, ctx.message, provider, channelId, turn)));
+      workingEntries.push(...(await this.executeToolCalls(calls, ctx, provider, channelId, turn)));
 
       if (round >= this.maxToolRounds) {
         logger.warn(`Tool round limit (${this.maxToolRounds}) reached in channel ${channelId}, forcing text response.`);
@@ -900,7 +981,7 @@ export class AgentOrchestrator {
 
   private async executeToolCalls(
     calls: ProviderToolCall[],
-    message: Message,
+    { message, task }: Pick<TurnContext, 'message' | 'task'>,
     provider: AiProvider,
     channelId: string,
     turn: TurnEffects,
@@ -922,7 +1003,7 @@ export class AgentOrchestrator {
 
       try {
         logger.info(`Executing host tool "${call.name}" in channel ${channelId}.`);
-        const toolOutput = await toolDefinition.handler({ message, provider, channelId, turn }, call.arguments);
+        const toolOutput = await toolDefinition.handler({ message, provider, channelId, turn, task }, call.arguments);
         results.push({ kind: 'tool_result', id: call.id, name: call.name, content: toolOutput });
       } catch (error) {
         logger.error(`Error while executing tool ${call.name}:`, error);
@@ -1411,11 +1492,12 @@ Right before each new message you get a context note with the current time (East
       staleKnowledgeNote(opts.knowledgeCutoff),
       ...this.describeChannel(message),
       ...(opts.unprompted ? [UNPROMPTED_NOTE] : []),
+      ...(opts.task ? [SCHEDULED_TASK_NOTE] : []),
       ...(opts.late ? [LATE_MESSAGE_NOTE] : []),
     ].join('\n');
 
     const sections = store
-      ? await this.buildMemorySections(message, store, already, opts.participants ?? [])
+      ? await this.buildMemorySections(message, store, already, opts.participants ?? [], opts.task !== undefined)
       : undefined;
     const text = sections?.text ? `${header}\n\n${sections.text}` : header;
     const injectedIds = sections?.injectedIds ?? [];
@@ -1474,6 +1556,8 @@ Right before each new message you get a context note with the current time (East
     store: MemoryStore,
     already: InjectedContext,
     participants: string[] = [],
+    /** A scheduled task runs the turn: the "speaker" is whoever asked for it, back then. */
+    scheduled = false,
   ): Promise<{ text: string; injectedIds: number[]; noteKeys: string[] }> {
     const currentSpeaker = message.member?.displayName || message.author.displayName || message.author.username;
     // One Set per kind carries both cross-turn dedup (seeded with everything already injected, incl. the
@@ -1502,7 +1586,9 @@ Right before each new message you get a context note with the current time (East
 
     // 1. The person talking.
     const speaker: ContextPerson = { userId: canonicalUserId(message.author.id), name: currentSpeaker };
-    const speakerHeading = `What you know about the person talking to you right now (${currentSpeaker}):`;
+    const speakerHeading = scheduled
+      ? `What you know about the person who asked for this (${currentSpeaker}):`
+      : `What you know about the person talking to you right now (${currentSpeaker}):`;
     let userSection = notesContext(speaker, speakerHeading, SPEAKER_PROFILE_MAX_CHARS);
     if (userSection === undefined) {
       let rows: Memory[] = [];

@@ -96,6 +96,7 @@ export const RUNTIME_SETTINGS: Record<string, SettingSpec> = {
   // Misc
   WRAPPED_LLM_INTRO: { kind: 'bool', description: "Wrapped's roast-y intro line" },
   REMINDERS_MAX_PER_USER: { kind: 'int', min: 1, max: 1000, description: 'pending reminders per member' },
+  TASKS_ENABLED: { kind: 'bool', description: 'scheduled tasks (off: nothing due runs until it is back on)' },
   FEATURE_REQUEST_MAX_PER_DAY: { kind: 'int', min: 1, max: 100, description: 'feature requests per member per day' },
   LOG_DEBUG: { kind: 'bool', description: 'noisy debug logging' },
 };

@@ -94,11 +94,36 @@ export function createTurnEffects(): TurnEffects {
   return { files: [], reactions: [] };
 }
 
+/**
+ * A chat turn a scheduled task starts when it comes due (src/scheduling/taskRunner.ts): nobody just wrote
+ * anything, and the answer is a post of its own instead of a reply.
+ */
+export type TaskTurn = {
+  id: number;
+  /** ScheduledTask.chain: how many runs in a row scheduled the next one themselves. */
+  chain: number;
+  /** Where the task was asked for. */
+  sourceUrl: string | null;
+  /** What the model reads in place of a member's message: what is due, and the instructions. */
+  prompt: string;
+  /** The post for an answer: who it pings, the answer, the line saying where it comes from. */
+  render: (answer: string) => string;
+};
+
+export type TaskOutcome =
+  | { status: 'posted' }
+  /** The run decided there was nothing to post. */
+  | { status: 'silent' }
+  /** `retryable`: it had not run a tool or posted anything yet, so running it again repeats nothing. */
+  | { status: 'failed'; error: string; retryable: boolean };
+
 export interface ToolHandlerContext {
   message: Message;
   provider: AiProvider;
   channelId: string;
   turn: TurnEffects;
+  /** Set when a scheduled task runs the turn: `message` then stands in for one (src/scheduling/taskMessage.ts). */
+  task?: TaskTurn;
 }
 
 export type ToolHandler = (ctx: ToolHandlerContext, args: Record<string, unknown>) => Promise<string>;
@@ -113,6 +138,11 @@ export type ToolDefinition = {
    * configured (e.g. run_code without SANDBOX_URL) is simply not offered to the model. Absent ⇒ enabled.
    */
   isEnabled?: () => boolean;
+  /**
+   * The tool acts on what a member just wrote: it reacts to their message, takes their word for something,
+   * or does something only their own say-so allows. Not offered when a scheduled task runs the turn.
+   */
+  needsMember?: boolean;
 };
 
 export type ChatInput = {
@@ -121,6 +151,8 @@ export type ChatInput = {
   toolChoice?: 'auto' | 'none';
   /** Cancels the request (a follow-up came in mid-call: src/ai/turnSteering.ts). */
   signal?: AbortSignal;
+  /** What the call counts as in the usage ledger (default: chat). */
+  feature?: 'chat' | 'scheduled_task';
 };
 
 export type ImageGenerationOptions = {
